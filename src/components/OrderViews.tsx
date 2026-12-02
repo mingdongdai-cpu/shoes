@@ -558,7 +558,7 @@ interface OrderDebtsViewProps {
   orders: CustomerOrder[];
   formatCurrency: (value: number) => string;
   updateCustomerOrder: (orderId: string, customerName: string, items: CustomerOrderItem[], isUnpaid: boolean, paidAmount: number) => Promise<boolean>;
-  saveDebtPayment: (target: DebtPaymentTarget, amount: number, paymentDate: string, paymentId?: string) => Promise<boolean>;
+  saveDebtPayment: (target: DebtPaymentTarget, amount: number, isDiscount: boolean, paymentDate: string, paymentId?: string) => Promise<boolean>;
   deleteDebtPayment: (target: DebtPaymentTarget, payment: DebtPayment) => Promise<boolean>;
   language?: OrderLanguage;
 }
@@ -762,7 +762,7 @@ export function OrderDebtsView({ orders, formatCurrency, updateCustomerOrder, sa
           formatCurrency={formatCurrency}
           language={language}
           onClose={() => { setPaymentTarget(null); setEditingPayment(null); }}
-          onSave={(amount, paymentDate, paymentId) => saveDebtPayment(paymentTarget, amount, paymentDate, paymentId)}
+          onSave={(amount, isDiscount, paymentDate, paymentId) => saveDebtPayment(paymentTarget, amount, isDiscount, paymentDate, paymentId)}
         />
       )}
     </>

@@ -32,14 +32,15 @@ export function calculateCashTotal(counts: CashDenominationCounts): number {
   ), 0);
 }
 
-export function calculateAccountingDifference(
+// Cash the order account should be holding at day end: what customers paid for today's orders,
+// plus old debts repaid in cash today, minus what was spent.
+export function calculateExpectedCash(
   customerOrderTotal: number,
-  cashTotal: number,
-  expenseTotal: number,
-  customerDebtTotal: number,
-  settledDebtTotal: number
+  unpaidOrderTotal: number,
+  cashRepaymentTotal: number,
+  expenseTotal: number
 ): number {
-  return customerOrderTotal - cashTotal - expenseTotal - customerDebtTotal + settledDebtTotal;
+  return customerOrderTotal - unpaidOrderTotal + cashRepaymentTotal - expenseTotal;
 }
 
 export function filterOrderExpensesByDate(expenses: readonly OrderDailyExpense[], selectedDate: string): OrderDailyExpense[] {

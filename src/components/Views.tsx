@@ -33,7 +33,7 @@ import { formatDateInputValue, formatDateTimeLabel, getRangeByMonth, isWithinRan
 import { findUniqueProductByName } from '../lib/productNames';
 import { buildCustomerOrderTotals, getCustomerOrderOutstanding, shouldShowCustomerOrderInDebtHistory } from '../lib/customerOrders';
 import { CustomerOrdersPanel } from './OrderViews';
-import { calculateAccountingDifference, CASH_DENOMINATIONS } from '../lib/orderAccounting';
+import { calculateExpectedCash, CASH_DENOMINATIONS } from '../lib/orderAccounting';
 import { compareDebtRecords } from '../lib/debtRecords';
 import { STALE_COVER_DAYS, WARNING_COVER_DAYS, WORST_SELLER_MIN_STOCK_BOXES, WORST_SELLER_STOCKED_DAYS } from '../lib/productRisk';
 import { DebtPaymentDialog, DebtPaymentHistory } from './DebtPayments';
@@ -606,6 +606,7 @@ export const HomeView = ({
 interface DashboardViewProps {
   metrics: DashboardMetrics;
   setHotMonth: (value: string) => void;
+  setYear: (value: number) => void;
   formatCurrency: (value: number) => string;
   formatStock: (total: number, spec: number) => string;
 }
@@ -616,22 +617,29 @@ const formatMomText = (value: number | null) => {
   return `${sign}${value.toFixed(1)}%`;
 };
 
+const formatMonthKeyLabel = (monthKey: string) => `${monthKey.slice(0, 4)}年${Number(monthKey.slice(5))}月`;
+
 const formatDashboardCompactCurrency = (value: number) => {
   if (value >= 1000000) return `${(value / 1000000).toFixed(1)}M`;
   if (value >= 1000) return `${(value / 1000).toFixed(0)}K`;
   return `${Math.round(value)}`;
 };
 
-export const DashboardView = ({ metrics, setHotMonth, formatCurrency, formatStock }: DashboardViewProps) => {
-  const selectedMonthLabel = `${metrics.selectedMonthKey.slice(0, 4)}年${metrics.selectedMonthKey.slice(5)}月`;
-  const hotMonthLabel = `${metrics.hotMonthKey.slice(0, 4)}年${metrics.hotMonthKey.slice(5)}月`;
-  const hasSalesSeriesData = metrics.monthlySalesSeries.some((item) => item.salesTotal > 0);
-  const yearSalesTotal = metrics.monthlySalesSeries.reduce((total, item) => total + item.salesTotal, 0);
-  const bestMonth = metrics.monthlySalesSeries.reduce(
-    (best, item) => (item.salesTotal > best.salesTotal ? item : best),
-    metrics.monthlySalesSeries[0] ?? { monthKey: '', monthLabel: '--', salesTotal: 0 }
-  );
-  const bestMonthLabel = hasSalesSeriesData ? bestMonth.monthLabel : '--';
+export const DashboardView = ({ metrics, setHotMonth, setYear, formatCurrency, formatStock }: DashboardViewProps) => {
+  const [compareLastYear, setCompareLastYear] = useState(true);
+  const [trendMode, setTrendMode] = useState<'mom' | 'yoy'>('mom');
+  const series = metrics.yearSeries;
+  // Months not yet started this year have no sales of their own, only last year's bar.
+  const elapsedSeries = series.slice(0, metrics.elapsedMonthCount);
+  const hotMonthLabel = formatMonthKeyLabel(metrics.hotMonthKey);
+  const currentMonthLabel = formatMonthKeyLabel(metrics.currentMonthKey);
+  const hasSalesSeriesData = elapsedSeries.some((item) => item.salesTotal > 0);
+  const hasLastYearData = series.some((item) => item.previousYearSalesTotal !== null);
+  const visibleBarSeries = hasLastYearData && compareLastYear ? series : elapsedSeries;
+  const showLastYearBars = compareLastYear && hasLastYearData;
+  const bestMonth = elapsedSeries.reduce((best, item) => (item.salesTotal > best.salesTotal ? item : best), elapsedSeries[0]);
+  const bestMonthLabel = hasSalesSeriesData ? formatMonthKeyLabel(bestMonth.monthKey) : '--';
+  const isCurrentYear = metrics.currentMonthKey.startsWith(String(metrics.selectedYear));
 
   const barChart = useMemo(() => {
     const width = 760;
@@ -639,118 +647,100 @@ export const DashboardView = ({ metrics, setHotMonth, formatCurrency, formatStoc
     const margin = { top: 34, right: 18, bottom: 46, left: 58 };
     const plotWidth = width - margin.left - margin.right;
     const plotHeight = height - margin.top - margin.bottom;
-    const rawMax = Math.max(...metrics.monthlySalesSeries.map((item) => item.salesTotal), 0);
+    const rawMax = Math.max(...visibleBarSeries.map((item) => Math.max(item.salesTotal, showLastYearBars ? item.previousYearSalesTotal ?? 0 : 0)), 0);
     const maxValue = rawMax > 0 ? Math.ceil(rawMax / 1000000 / 10) * 10 * 1000000 : 0;
     const ticks = maxValue > 0
       ? [maxValue, maxValue * 0.75, maxValue * 0.5, maxValue * 0.25, 0]
       : [0];
-    const step = metrics.monthlySalesSeries.length > 0 ? plotWidth / metrics.monthlySalesSeries.length : plotWidth;
-    const barWidth = Math.min(84, step * 0.62);
-    const monthPoints = metrics.monthlySalesSeries.map((item, index) => {
+    // Always lay out twelve slots so a year in progress keeps the same spacing as a full year.
+    const step = plotWidth / 12;
+    const barWidth = Math.min(84, step * 0.62) / (showLastYearBars ? 2 : 1);
+    const heightFor = (value: number) => (maxValue > 0 ? (value / maxValue) * plotHeight : 0);
+    const monthPoints = visibleBarSeries.map((item, index) => {
       const x = margin.left + step * index + step / 2;
-      const barHeight = maxValue > 0 ? (item.salesTotal / maxValue) * plotHeight : 0;
-      const y = margin.top + plotHeight - barHeight;
+      const barHeight = heightFor(item.salesTotal);
+      const lastYearHeight = heightFor(item.previousYearSalesTotal ?? 0);
       return {
         ...item,
         x,
-        y,
+        y: margin.top + plotHeight - barHeight,
         barHeight,
-        barWidth
+        lastYearY: margin.top + plotHeight - lastYearHeight,
+        lastYearHeight
       };
     });
 
-    return {
-      width,
-      height,
-      margin,
-      plotWidth,
-      plotHeight,
-      maxValue,
-      ticks,
-      monthPoints
-    };
-  }, [metrics.monthlySalesSeries]);
+    return { width, height, margin, plotWidth, plotHeight, maxValue, ticks, step, barWidth, monthPoints };
+  }, [visibleBarSeries, showLastYearBars]);
 
-  const momChart = useMemo(() => {
+  const trendChart = useMemo(() => {
     const width = 760;
     const height = 330;
     const margin = { top: 34, right: 18, bottom: 46, left: 58 };
     const plotWidth = width - margin.left - margin.right;
     const plotHeight = height - margin.top - margin.bottom;
-    const salesMoMValues = metrics.monthlyMomSeries
-      .map((item) => item.salesMoM)
-      .filter((value): value is number => value !== null);
-    const rawMax = Math.max(...salesMoMValues, 0);
-    const rawMin = Math.min(...salesMoMValues, 0);
-    const maxAbs = Math.max(Math.abs(rawMax), Math.abs(rawMin), 10);
+    const valueOf = (item: typeof series[number]) => (trendMode === 'mom' ? item.mom : item.yoy);
+    const values = elapsedSeries.map(valueOf).filter((value): value is number => value !== null);
+    const maxAbs = Math.max(...values.map(Math.abs), 10);
     const axisLimit = Math.ceil(maxAbs / 10) * 10;
     const minValue = -axisLimit;
     const maxValue = axisLimit;
     const ticks = [maxValue, maxValue / 2, 0, minValue / 2, minValue];
-    const step = metrics.monthlySalesSeries.length > 1
-      ? plotWidth / (metrics.monthlySalesSeries.length - 1)
-      : plotWidth;
-    const yForValue = (value: number) => {
-      const normalized = (maxValue - value) / (maxValue - minValue);
-      return margin.top + normalized * plotHeight;
-    };
-    const monthByKey = new Map(metrics.monthlySalesSeries.map((item, index) => [item.monthKey, index]));
-    const buildPoints = (extractor: (item: DashboardMetrics['monthlyMomSeries'][number]) => number | null) => {
-      return metrics.monthlyMomSeries.flatMap((item) => {
-        const value = extractor(item);
-        const index = monthByKey.get(item.monthKey);
-        if (value === null || index === undefined) return [];
-        const x = margin.left + step * index;
-        const y = yForValue(value);
-        return [{ x, y, value }];
-      });
-    };
-
-    const salesPoints = buildPoints((item) => item.salesMoM);
+    const step = plotWidth / 12;
+    const xFor = (index: number) => margin.left + step * index + step / 2;
+    const yForValue = (value: number) => margin.top + ((maxValue - value) / (maxValue - minValue)) * plotHeight;
+    const points = elapsedSeries.flatMap((item, index) => {
+      const value = valueOf(item);
+      return value === null ? [] : [{ x: xFor(index), y: yForValue(value), value }];
+    });
+    // In year-on-year mode, months with no record a year earlier are marked instead of left blank.
+    const missingLastYear = trendMode === 'yoy'
+      ? elapsedSeries.flatMap((item, index) => (item.previousYearSalesTotal === null ? [{ x: xFor(index), monthKey: item.monthKey }] : []))
+      : [];
 
     return {
-      width,
-      height,
-      margin,
-      plotWidth,
-      plotHeight,
-      minValue,
-      maxValue,
-      ticks,
-      salesPoints,
-      salesPolyline: salesPoints.map((point) => `${point.x},${point.y}`).join(' '),
-      hasData: salesPoints.length > 0
+      width, height, margin, plotWidth, plotHeight, minValue, maxValue, ticks, xFor, yZero: yForValue(0),
+      points,
+      polyline: points.map((point) => `${point.x},${point.y}`).join(' '),
+      missingLastYear,
+      hasData: points.length > 0 || missingLastYear.length > 0
     };
-  }, [metrics.monthlyMomSeries, metrics.monthlySalesSeries]);
+  }, [elapsedSeries, trendMode]);
 
+  const momValue = metrics.currentMonthSalesMoM;
+  const yoyValue = metrics.currentMonthSalesYoY;
+  const toneOf = (value: number | null) => (value !== null && value < 0 ? 'text-danger' : 'text-forest');
   const summaryCards = [
     {
       title: '当月销售额',
       value: formatCurrency(metrics.currentMonthSalesTotal),
-      month: selectedMonthLabel,
-      helper: `年度累计 ${formatDashboardCompactCurrency(yearSalesTotal)}`,
+      extra: null as React.ReactNode,
+      chips: [`${currentMonthLabel}（进行中，截至 ${metrics.currentMonthDay} 日）`, `${metrics.currentMonthKey.slice(0, 4)} 年累计 ${formatDashboardCompactCurrency(metrics.currentYearSalesTotal)}`],
       icon: <BarChart3 size={22} className="text-white" />,
       valueClassName: 'text-stone-900',
       iconClassName: 'bg-oxblood',
-      accentClassName: '',
       sparkClassName: 'bg-brass/20'
     },
     {
-      title: '销售环比',
-      value: formatMomText(metrics.currentMonthSalesMoM),
-      month: selectedMonthLabel,
-      helper: metrics.currentMonthSalesMoM === null ? '首月暂无环比' : (metrics.currentMonthSalesMoM >= 0 ? '较上月增长' : '较上月回落'),
-      icon: metrics.currentMonthSalesMoM !== null && metrics.currentMonthSalesMoM >= 0
-        ? <TrendingUp size={22} className="text-white" />
-        : <TrendingDown size={22} className="text-white" />,
-      valueClassName: metrics.currentMonthSalesMoM !== null && metrics.currentMonthSalesMoM < 0 ? 'text-danger' : 'text-forest',
-      iconClassName: metrics.currentMonthSalesMoM !== null && metrics.currentMonthSalesMoM < 0
-        ? 'bg-[#a04448]'
-        : 'bg-[#2e6249]',
-      accentClassName: '',
-      sparkClassName: metrics.currentMonthSalesMoM !== null && metrics.currentMonthSalesMoM < 0 ? 'bg-danger/35' : 'bg-forest/35'
+      title: '销售环比 / 同比',
+      value: metrics.isSamePeriodReady ? formatMomText(momValue) : '…',
+      extra: metrics.isSamePeriodReady && (
+        <span className={`ml-3 text-lg font-semibold sm:text-xl ${metrics.hasLastYearCurrentMonth ? toneOf(yoyValue) : 'text-stone-400'}`}>
+          同比 {metrics.hasLastYearCurrentMonth ? formatMomText(yoyValue) : '无去年数据'}
+        </span>
+      ),
+      chips: [
+        `环比按上月同期前 ${metrics.currentMonthDay} 天比较`,
+        metrics.hasLastYearCurrentMonth ? `同比按去年同期比较` : '去年这个月没有记录'
+      ],
+      icon: momValue !== null && momValue < 0
+        ? <TrendingDown size={22} className="text-white" />
+        : <TrendingUp size={22} className="text-white" />,
+      valueClassName: metrics.isSamePeriodReady ? toneOf(momValue) : 'text-stone-400',
+      iconClassName: momValue !== null && momValue < 0 ? 'bg-[#a04448]' : 'bg-[#2e6249]',
+      sparkClassName: momValue !== null && momValue < 0 ? 'bg-danger/35' : 'bg-forest/35'
     }
-  ] as const;
+  ];
 
   const getRankBadgeClassName = (index: number) => {
     if (index === 0) return 'bg-ochre/35 text-white';
@@ -830,16 +820,31 @@ export const DashboardView = ({ metrics, setHotMonth, formatCurrency, formatStoc
             </div>
             <h1 className="text-2xl font-semibold tracking-tight text-stone-950 sm:text-3xl">从月度趋势到热门产品，一屏看清销售表现</h1>
             <p className="mt-2 max-w-2xl text-xs font-bold leading-5 text-stone-500 sm:text-sm sm:leading-6">
-              当前看板按实际出库流水计算销售额，展示 {metrics.selectedYear} 年 1 月至当前月的销售趋势、环比变化和选定月份的产品排行。
+              按实际出库流水计算销售额；柱形图和趋势图按所选年份显示，热门产品按所选月份排行。
             </p>
           </div>
           <div className="grid grid-cols-2 gap-3 sm:flex">
-            <div className="rounded-xl border border-stone-200 bg-white px-4 py-3">
-              <div className="text-xs font-semibold text-stone-400">当前月份</div>
-              <div className="mt-1 text-lg font-semibold text-stone-900">{selectedMonthLabel}</div>
+            <div className="col-span-2 rounded-xl border border-stone-200 bg-white px-4 py-3 sm:col-span-1">
+              <div className="text-xs font-semibold text-stone-400">查看年份</div>
+              <div className="segmented-control mt-1.5 flex">
+                {metrics.availableYears.map((year) => (
+                  <button
+                    key={year}
+                    type="button"
+                    onClick={() => setYear(year)}
+                    className={`segmented-control-item flex-1 px-3 py-1.5 text-sm font-semibold ${metrics.selectedYear === year ? 'segmented-control-item-active' : ''}`}
+                  >
+                    {year}
+                  </button>
+                ))}
+              </div>
             </div>
             <div className="rounded-xl border border-stone-200 bg-white px-4 py-3">
-              <div className="text-xs font-semibold text-stone-400">最高月份</div>
+              <div className="text-xs font-semibold text-stone-400">当前月份</div>
+              <div className="mt-1 text-lg font-semibold text-stone-900">{currentMonthLabel}</div>
+            </div>
+            <div className="rounded-xl border border-stone-200 bg-white px-4 py-3">
+              <div className="text-xs font-semibold text-stone-400">{metrics.selectedYear} 年最高月份</div>
               <div className="mt-1 text-lg font-semibold text-stone-900">{bestMonthLabel}</div>
             </div>
           </div>
@@ -848,17 +853,16 @@ export const DashboardView = ({ metrics, setHotMonth, formatCurrency, formatStoc
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 lg:gap-5">
         {summaryCards.map((card) => (
-          <div key={card.title} className={`section-panel px-4 py-4 sm:px-6 sm:py-5 ${card.accentClassName}`}>
+          <div key={card.title} className="section-panel px-4 py-4 sm:px-6 sm:py-5">
             <div className="flex items-start justify-between gap-3 sm:gap-4">
               <div className={`flex h-14 w-14 shrink-0 items-center justify-center rounded-xl sm:h-16 sm:w-16 sm:rounded-xl ${card.iconClassName}`}>
                 {card.icon}
               </div>
               <div className="relative flex-1">
                 <div className="text-sm font-semibold text-stone-500 mb-1">{card.title}</div>
-                <div className={`text-3xl leading-tight font-semibold sm:text-4xl ${card.valueClassName ?? 'text-stone-900'}`}>{card.value}</div>
+                <div className={`text-3xl leading-tight font-semibold sm:text-4xl ${card.valueClassName}`}>{card.value}{card.extra}</div>
                 <div className="mt-2 flex flex-wrap gap-2 text-xs font-bold">
-                  <span className="rounded-full bg-white px-2.5 py-1 text-stone-400">{card.month}</span>
-                  <span className="rounded-full bg-white px-2.5 py-1 text-stone-400">{card.helper}</span>
+                  {card.chips.map((chip) => <span key={chip} className="rounded-full bg-white px-2.5 py-1 text-stone-400">{chip}</span>)}
                 </div>
               </div>
               <div className="hidden sm:flex items-end gap-1.5 opacity-30 pt-2">
@@ -876,10 +880,24 @@ export const DashboardView = ({ metrics, setHotMonth, formatCurrency, formatStoc
           <div className="mb-5 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <h2 className="text-lg font-semibold text-stone-900 sm:text-xl">月销售柱形图</h2>
-              <p className="mt-1 text-xs font-bold text-stone-400">每根柱代表当月出库销售额</p>
+              <p className="mt-1 text-xs font-bold text-stone-400">
+                {showLastYearBars ? `${metrics.selectedYear} 年与 ${metrics.selectedYear - 1} 年同月对比` : `${metrics.selectedYear} 年每月出库销售额${isCurrentYear ? '（到当前月）' : ''}`}
+              </p>
             </div>
-            <span className="rounded-full bg-stone-100/80 px-3 py-1.5 text-xs font-semibold text-stone-500">{metrics.selectedYear}年 1月 - 当前月</span>
+            {hasLastYearData && (
+              <div className="segmented-control flex">
+                {([[true, '对比去年'], [false, '只看本年']] as const).map(([value, label]) => (
+                  <button key={label} type="button" onClick={() => setCompareLastYear(value)} className={`segmented-control-item px-3 py-1.5 text-xs font-semibold ${compareLastYear === value ? 'segmented-control-item-active' : ''}`}>{label}</button>
+                ))}
+              </div>
+            )}
           </div>
+          {showLastYearBars && (
+            <div className="mb-3 flex gap-4 text-xs font-semibold text-stone-500">
+              <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-3 rounded-sm bg-brass" />{metrics.selectedYear} 年</span>
+              <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-3 rounded-sm bg-[#ddd2c0]" />{metrics.selectedYear - 1} 年</span>
+            </div>
+          )}
           {!hasSalesSeriesData && (
             <div className="rounded-xl border border-dashed border-stone-300 bg-stone-50 px-4 py-16 text-center text-sm font-semibold text-stone-400">
               暂无数据
@@ -917,29 +935,39 @@ export const DashboardView = ({ metrics, setHotMonth, formatCurrency, formatStoc
                     </g>
                   );
                 })}
-                {barChart.monthPoints.map((item) => (
+                {barChart.monthPoints.map((item) => {
+                  const currentX = showLastYearBars ? item.x : item.x - barChart.barWidth / 2;
+                  return (
                   <g key={item.monthKey}>
+                    {showLastYearBars && item.lastYearHeight > 0 && (
+                      <rect x={item.x - barChart.barWidth - 2} y={item.lastYearY} width={barChart.barWidth} height={item.lastYearHeight} rx="6" fill="#ddd2c0">
+                        <title>{`${Number(item.monthKey.slice(0, 4)) - 1}年${item.monthLabel}：${formatCurrency(item.previousYearSalesTotal ?? 0)}`}</title>
+                      </rect>
+                    )}
                     {item.salesTotal > 0 && (
                       <>
-                        <text x={item.x} y={Math.max(18, item.y - 12)} textAnchor="middle" fill="#64748b" fontSize="14" fontWeight="900">
+                        <text x={currentX + barChart.barWidth / 2} y={Math.max(18, item.y - 12)} textAnchor="middle" fill="#64748b" fontSize={showLastYearBars ? 12 : 14} fontWeight="900">
                           {(item.salesTotal / 1000000).toFixed(1)}M
                         </text>
                         <rect
-                          x={item.x - item.barWidth / 2}
+                          x={currentX}
                           y={item.y}
-                          width={item.barWidth}
+                          width={barChart.barWidth}
                           height={item.barHeight}
-                          rx="12"
+                          rx={showLastYearBars ? 6 : 12}
                           fill="url(#dashboardSalesBarGradient)"
                           filter="url(#dashboardSalesBarShadow)"
-                        />
+                        >
+                          <title>{`${formatMonthKeyLabel(item.monthKey)}：${formatCurrency(item.salesTotal)}`}</title>
+                        </rect>
                       </>
                     )}
                     <text x={item.x} y={barChart.height - 12} textAnchor="middle" fill="#64748b" fontSize="15" fontWeight="900">
                       {item.monthLabel}
                     </text>
                   </g>
-                ))}
+                  );
+                })}
               </svg>
             </div>
           )}
@@ -948,33 +976,40 @@ export const DashboardView = ({ metrics, setHotMonth, formatCurrency, formatStoc
         <section className="section-panel p-4 sm:p-6">
           <div className="mb-5 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <h2 className="text-lg font-semibold text-stone-900 sm:text-xl">销售环比趋势图</h2>
-              <p className="mt-1 text-xs font-bold text-stone-400">只展示销售额相对上月的变化</p>
+              <h2 className="text-lg font-semibold text-stone-900 sm:text-xl">销售趋势图</h2>
+              <p className="mt-1 text-xs font-bold text-stone-400">
+                {trendMode === 'mom' ? '环比：每月销售额和上个月比' : '同比：每月销售额和去年同一个月比'}
+                {isCurrentYear ? '；当前月按同期天数比较' : ''}
+              </p>
             </div>
-            <span className="rounded-full bg-oxblood/10 px-3 py-1.5 text-xs font-semibold text-oxblood">销售额</span>
+            <div className="segmented-control flex">
+              {([['mom', '环比'], ['yoy', '同比']] as const).map(([value, label]) => (
+                <button key={value} type="button" onClick={() => setTrendMode(value)} className={`segmented-control-item px-4 py-1.5 text-xs font-semibold ${trendMode === value ? 'segmented-control-item-active' : ''}`}>{label}</button>
+              ))}
+            </div>
           </div>
-          {!momChart.hasData && (
+          {!trendChart.hasData && (
             <div className="rounded-xl border border-dashed border-stone-300 bg-stone-50 px-4 py-16 text-center text-sm font-semibold text-stone-400">
               暂无数据
             </div>
           )}
-          {momChart.hasData && (
+          {trendChart.hasData && (
             <div className="space-y-4">
               <div className="rounded-xl border border-stone-200 bg-stone-50 px-1 py-2 sm:px-2 sm:py-3">
-                <svg viewBox={`0 0 ${momChart.width} ${momChart.height}`} className="h-[240px] w-full overflow-visible sm:h-[320px]">
+                <svg viewBox={`0 0 ${trendChart.width} ${trendChart.height}`} className="h-[240px] w-full overflow-visible sm:h-[320px]">
                   <defs>
                     <filter id="dashboardMomLineGlow" x="-20%" y="-20%" width="140%" height="140%">
                       <feDropShadow dx="0" dy="8" stdDeviation="8" floodColor="#7c3037" floodOpacity="0.18" />
                     </filter>
                   </defs>
-                  {momChart.ticks.map((tick) => {
-                    const y = momChart.margin.top + ((momChart.maxValue - tick) / (momChart.maxValue - momChart.minValue)) * momChart.plotHeight;
+                  {trendChart.ticks.map((tick) => {
+                    const y = trendChart.margin.top + ((trendChart.maxValue - tick) / (trendChart.maxValue - trendChart.minValue)) * trendChart.plotHeight;
                     return (
                       <g key={tick}>
                         <line
-                          x1={momChart.margin.left}
+                          x1={trendChart.margin.left}
                           y1={y}
-                          x2={momChart.margin.left + momChart.plotWidth}
+                          x2={trendChart.margin.left + trendChart.plotWidth}
                           y2={y}
                           stroke={tick === 0 ? '#94a3b8' : '#cbd5e1'}
                           strokeDasharray={tick === 0 ? '0' : '4 5'}
@@ -983,15 +1018,18 @@ export const DashboardView = ({ metrics, setHotMonth, formatCurrency, formatStoc
                       </g>
                     );
                   })}
-                  {momChart.salesPolyline && (
-                    <polyline fill="none" stroke="#7c3037" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" points={momChart.salesPolyline} filter="url(#dashboardMomLineGlow)" />
+                  {trendChart.polyline && (
+                    <polyline fill="none" stroke="#7c3037" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" points={trendChart.polyline} filter="url(#dashboardMomLineGlow)" />
                   )}
-                  {momChart.salesPoints.map((point, index) => {
+                  {trendChart.missingLastYear.map((item) => (
+                    <text key={`missing-${item.monthKey}`} x={item.x} y={trendChart.yZero - 12} textAnchor="middle" fill="#b0a898" fontSize="12" fontWeight="800">无去年</text>
+                  ))}
+                  {trendChart.points.map((point, index) => {
                     const labelY = Math.max(
-                      momChart.margin.top + 12,
+                      trendChart.margin.top + 12,
                       Math.min(
                         point.y + (point.value < 0 ? 22 : -16),
-                        momChart.margin.top + momChart.plotHeight - 8
+                        trendChart.margin.top + trendChart.plotHeight - 8
                       )
                     );
                     const labelTone = point.value < 0 ? '#e11d48' : '#4f46e5';
@@ -1000,7 +1038,7 @@ export const DashboardView = ({ metrics, setHotMonth, formatCurrency, formatStoc
                       <g key={`sales-dot-${index}`}>
                         <circle cx={point.x} cy={point.y} r="8" fill="#7c3037" opacity="0.12" />
                         <circle cx={point.x} cy={point.y} r="4.8" fill="#7c3037">
-                          <title>{`销售额环比 ${formatMomText(point.value)}`}</title>
+                          <title>{`销售额${trendMode === 'mom' ? '环比' : '同比'} ${formatMomText(point.value)}`}</title>
                         </circle>
                         <text
                           x={point.x}
@@ -1019,24 +1057,19 @@ export const DashboardView = ({ metrics, setHotMonth, formatCurrency, formatStoc
                       </g>
                     );
                   })}
-                  {metrics.monthlySalesSeries.map((item, index) => {
-                    const x = metrics.monthlySalesSeries.length > 1
-                      ? momChart.margin.left + (momChart.plotWidth / (metrics.monthlySalesSeries.length - 1)) * index
-                      : momChart.margin.left + momChart.plotWidth / 2;
-                    return (
-                      <text key={item.monthKey} x={x} y={momChart.height - 12} textAnchor="middle" fill="#64748b" fontSize="15" fontWeight="900">
-                        {item.monthLabel}
-                      </text>
-                    );
-                  })}
+                  {series.map((item, index) => (
+                    <text key={item.monthKey} x={trendChart.xFor(index)} y={trendChart.height - 12} textAnchor="middle" fill="#64748b" fontSize="15" fontWeight="900">
+                      {item.monthLabel}
+                    </text>
+                  ))}
                 </svg>
               </div>
               <div className="flex flex-wrap items-center gap-5 text-xs font-semibold text-stone-500">
                 <span className="inline-flex items-center gap-2">
                   <span className="h-2.5 w-2.5 rounded-full bg-oxblood" />
-                  销售额环比
+                  {trendMode === 'mom' ? '销售额环比' : '销售额同比'}
                 </span>
-                <span className="text-stone-300">0% 线表示与上月持平</span>
+                <span className="text-stone-300">{trendMode === 'mom' ? '0% 线表示与上月持平' : '0% 线表示与去年同月持平；「无去年」表示去年这个月没有记录'}</span>
               </div>
             </div>
           )}
@@ -4462,14 +4495,13 @@ export const ExpensesView = ({
   const customerDebtTotal = useMemo(() => (
     selectedCustomerOrders.reduce((total, order) => total + getCustomerOrderOutstanding(order), 0)
   ), [selectedCustomerOrders]);
-  const accountingDifference = calculateAccountingDifference(
-    customerOrderTotal,
-    selectedOrderCashCount?.totalAmount ?? 0,
-    orderExpenseTotal,
-    customerDebtTotal,
-    receivedDebtTotal
-  );
-  const isAccountingCorrect = accountingDifference === 0;
+  const expectedOrderCash = calculateExpectedCash(customerOrderTotal, customerDebtTotal, receivedDebtTotal, orderExpenseTotal);
+  // Negative means the counted cash falls short of what the order account should hold.
+  const cashDifference = selectedOrderCashCount ? selectedOrderCashCount.totalAmount - expectedOrderCash : null;
+  const accountingState: 'empty' | 'uncounted' | 'correct' | 'mismatch' =
+    !selectedOrderCashCount && selectedCustomerOrders.length === 0 && selectedOrderDailyExpenses.length === 0 && receivedDebtTotal === 0
+      ? 'empty'
+      : cashDifference === null ? 'uncounted' : cashDifference === 0 ? 'correct' : 'mismatch';
 
   const categoryBreakdown = useMemo(() => {
     const breakdown: Record<string, number> = {};
@@ -4671,42 +4703,88 @@ export const ExpensesView = ({
 
           {user?.role === 'admin' && (
             <section className="space-y-4" aria-labelledby="order-accounting-summary-title">
-              <div className="grid grid-cols-1 gap-4 rounded-xl border border-stone-200 bg-white px-5 py-4 shadow-sm lg:grid-cols-[minmax(0,1fr)_auto_auto] lg:items-center">
-                <div>
-                  <h2 id="order-accounting-summary-title" className="text-lg font-semibold text-stone-800">order 当日记账</h2>
-                  <p className="mt-1 text-xs font-semibold text-stone-400">独立按日期查看，不受本页月份筛选影响</p>
-                </div>
-                <div
-                  aria-live="polite"
-                  className={`min-w-56 rounded-xl border px-5 py-3 text-center ${
-                    isAccountingCorrect
-                      ? 'border-forest/25 bg-forest/10'
-                      : 'border-danger/25 bg-danger/10'
-                  }`}
-                >
-                  <p className={`text-[11px] font-semibold uppercase tracking-widest ${isAccountingCorrect ? 'text-forest' : 'text-danger'}`}>
-                    当日订单对账
-                  </p>
-                  <div className={`mt-1 flex items-center justify-center gap-2 ${isAccountingCorrect ? 'text-forest' : 'text-danger'}`}>
-                    {isAccountingCorrect ? <CheckCircle2 size={18} /> : <AlertTriangle size={18} />}
-                    <strong className="display-title text-xl tabular-nums">
-                      {isAccountingCorrect ? '账目正确' : `差额 ${formatCurrency(accountingDifference)}`}
-                    </strong>
+              <div className="overflow-hidden rounded-xl border border-stone-200 bg-white shadow-sm">
+                <div className="flex flex-col gap-3 border-b border-stone-200 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <h2 id="order-accounting-summary-title" className="text-lg font-semibold text-stone-800">order 当日对账</h2>
+                    <p className="mt-1 text-xs font-semibold text-stone-400">独立按日期查看，不受本页月份筛选影响</p>
                   </div>
-                  <p className="mt-1 text-[11px] font-semibold text-stone-400">订单 − 现金 − 消费 − 欠款 ＋ 当天实际回款</p>
+                  <div className="flex items-center gap-3 rounded-xl border border-stone-200 bg-stone-50 px-4 py-2.5">
+                    <Calendar size={18} className="text-oxblood" />
+                    <div className="flex flex-col">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-stone-400">对账日期</span>
+                      <PickerChip
+                        type="date"
+                        value={orderAccountingDate}
+                        onChange={setOrderAccountingDate}
+                        displayValue={orderAccountingDateLabel}
+                        ariaLabel="选择 order 对账日期"
+                        className="border-0 bg-transparent px-0 py-0 text-base font-semibold shadow-none"
+                      />
+                    </div>
+                  </div>
                 </div>
-                <div className="flex items-center gap-3 rounded-xl border border-stone-200 bg-stone-50 px-4 py-3">
-                  <Calendar size={18} className="text-oxblood" />
-                  <div className="flex flex-col">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-stone-400">选择 order 记账日期</span>
-                    <PickerChip
-                      type="date"
-                      value={orderAccountingDate}
-                      onChange={setOrderAccountingDate}
-                      displayValue={orderAccountingDateLabel}
-                      ariaLabel="选择 order 记账日期"
-                      className="border-0 bg-transparent px-0 py-0 text-base font-semibold shadow-none"
-                    />
+
+                <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
+                  <dl className="border-b border-stone-200 px-5 py-4 text-sm md:border-b-0 md:border-r">
+                    {[
+                      { sign: '', label: '当天订单总额', hint: `${selectedCustomerOrders.length} 张订单`, value: customerOrderTotal, tone: 'text-stone-900' },
+                      { sign: '−', label: '其中客户赊账未付', hint: '', value: customerDebtTotal, tone: 'text-danger' },
+                      { sign: '＋', label: '当天收回的旧欠款', hint: '只算现金，不含优惠', value: receivedDebtTotal, tone: 'text-forest' },
+                      { sign: '−', label: '当天消费', hint: `${selectedOrderDailyExpenses.length} 笔`, value: orderExpenseTotal, tone: 'text-danger' }
+                    ].map((row) => (
+                      <div key={row.label} className="flex items-baseline justify-between gap-4 py-1.5">
+                        <dt className="font-semibold text-stone-600">
+                          <span className="inline-block w-5 font-bold text-stone-400">{row.sign}</span>{row.label}
+                          {row.hint && <span className="ml-5 block text-[11px] text-stone-400">{row.hint}</span>}
+                        </dt>
+                        <dd className={`shrink-0 font-bold tabular-nums ${row.tone}`}>{formatCurrency(row.value)}</dd>
+                      </div>
+                    ))}
+                    <div className="mt-2 flex items-baseline justify-between gap-4 border-t-2 border-stone-800 pt-2.5">
+                      <dt className="font-bold text-stone-900"><span className="inline-block w-5">＝</span>应有现金</dt>
+                      <dd className="shrink-0 text-base font-bold tabular-nums text-stone-900">{formatCurrency(expectedOrderCash)}</dd>
+                    </div>
+                  </dl>
+
+                  <div
+                    aria-live="polite"
+                    className={`flex flex-col items-center justify-center px-5 py-5 text-center ${
+                      accountingState === 'correct' ? 'bg-forest/10'
+                        : accountingState === 'mismatch' ? 'bg-danger/10'
+                          : 'bg-stone-100/70'
+                    }`}
+                  >
+                    <p className="text-[11px] font-bold uppercase tracking-widest text-stone-500">对账结果</p>
+                    <div className={`mt-1.5 flex items-center gap-2 ${
+                      accountingState === 'correct' ? 'text-forest' : accountingState === 'mismatch' ? 'text-danger' : 'text-stone-500'
+                    }`}>
+                      {accountingState === 'correct' ? <CheckCircle2 size={22} /> : accountingState === 'mismatch' ? <AlertTriangle size={22} /> : <Banknote size={22} />}
+                      <strong className="display-title text-2xl tabular-nums">
+                        {accountingState === 'empty' ? '这天没有记账'
+                          : accountingState === 'uncounted' ? '还没盘点现金'
+                            : accountingState === 'correct' ? '账目正确'
+                              : `现金${cashDifference! < 0 ? '少了' : '多了'} ${formatCurrency(Math.abs(cashDifference!))}`}
+                      </strong>
+                    </div>
+                    <p className="mt-1 text-xs font-semibold text-stone-500">
+                      {accountingState === 'empty' ? '没有订单、消费、回款，也没有现金盘点'
+                        : accountingState === 'uncounted' ? 'order 还没录这天的现金，录完后自动对账'
+                          : accountingState === 'correct' ? '实际盘点的现金和应有现金一致'
+                            : cashDifference! < 0 ? '实际盘点的现金比应有的少' : '实际盘点的现金比应有的多'}
+                    </p>
+                    {selectedOrderCashCount && (
+                      <div className="mt-3 grid w-full max-w-xs grid-cols-2 gap-2">
+                        <div className="rounded-lg border border-stone-200 bg-white px-2 py-2">
+                          <p className="text-[11px] font-bold text-stone-400">应有现金</p>
+                          <p className="text-sm font-bold tabular-nums text-stone-900">{formatCurrency(expectedOrderCash)}</p>
+                        </div>
+                        <div className="rounded-lg border border-stone-200 bg-white px-2 py-2">
+                          <p className="text-[11px] font-bold text-stone-400">实际盘点</p>
+                          <p className="text-sm font-bold tabular-nums text-stone-900">{formatCurrency(selectedOrderCashCount.totalAmount)}</p>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
@@ -4893,7 +4971,7 @@ export const DebtsView = ({
     paidAmount: number,
     date: string
   ) => Promise<boolean>;
-  saveDebtPayment: (target: DebtPaymentTarget, amount: number, paymentDate: string, paymentId?: string) => Promise<boolean>;
+  saveDebtPayment: (target: DebtPaymentTarget, amount: number, isDiscount: boolean, paymentDate: string, paymentId?: string) => Promise<boolean>;
   deleteDebtPayment: (target: DebtPaymentTarget, payment: DebtPayment) => Promise<boolean>;
   updateCustomerOrder: (orderId: string, customerName: string, items: CustomerOrderItem[], isUnpaid: boolean, paidAmount: number) => Promise<boolean>;
   formatCurrency: (value: number) => string;
@@ -5327,8 +5405,9 @@ export const DebtsView = ({
           payment={editingPayment}
           formatCurrency={formatCurrency}
           language="zh"
+          allowDiscount
           onClose={() => { setPaymentTarget(null); setEditingPayment(null); }}
-          onSave={(amount, paymentDate, paymentId) => saveDebtPayment(paymentTarget, amount, paymentDate, paymentId)}
+          onSave={(amount, isDiscount, paymentDate, paymentId) => saveDebtPayment(paymentTarget, amount, isDiscount, paymentDate, paymentId)}
         />
       )}
     </>

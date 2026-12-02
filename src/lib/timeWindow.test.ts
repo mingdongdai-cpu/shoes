@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { getPreviousMonthToDateRange, toIsoWeekInputValue, toLocalDateInputValue } from './timeWindow';
+import { getSamePeriodLastYearRange, getPreviousMonthToDateRange, toIsoWeekInputValue, toLocalDateInputValue } from './timeWindow';
 
 test('toLocalDateInputValue uses the device calendar date', () => {
   assert.equal(toLocalDateInputValue(new Date(2026, 9, 12, 0, 0, 0)), '2026-10-12');
@@ -28,4 +28,12 @@ test('getPreviousMonthToDateRange crosses into the previous year in January', ()
   const range = getPreviousMonthToDateRange(new Date(2027, 0, 15, 8, 0));
   assert.equal(range.start.getTime(), new Date(2026, 11, 1).getTime());
   assert.equal(range.end.getTime(), new Date(2026, 11, 15, 23, 59, 59, 999).getTime());
+});
+
+test('same period last year stops at the same day of that month', () => {
+  const range = getSamePeriodLastYearRange(new Date(2027, 2, 3, 10));
+  assert.equal(range.start.getTime(), new Date(2026, 2, 1).getTime());
+  assert.equal(range.end.getTime(), new Date(2026, 2, 3, 23, 59, 59, 999).getTime());
+  const leap = getSamePeriodLastYearRange(new Date(2028, 1, 29));
+  assert.equal(leap.end.getDate(), 28);
 });

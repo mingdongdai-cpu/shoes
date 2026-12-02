@@ -35,6 +35,14 @@ export function getPreviousMonthToDateRange(now: Date): TimeRange {
   return { start, end };
 }
 
+// The same stretch of days, one year earlier, as the month in progress on `now`.
+export function getSamePeriodLastYearRange(now: Date): TimeRange {
+  const start = new Date(now.getFullYear() - 1, now.getMonth(), 1);
+  const daysInMonth = new Date(now.getFullYear() - 1, now.getMonth() + 1, 0).getDate();
+  const end = new Date(start.getFullYear(), start.getMonth(), Math.min(now.getDate(), daysInMonth), 23, 59, 59, 999);
+  return { start, end };
+}
+
 export function getRangeByMonth(month: string): TimeRange {
   const [year, monthPart] = month.split('-');
   const y = Number.parseInt(year, 10);

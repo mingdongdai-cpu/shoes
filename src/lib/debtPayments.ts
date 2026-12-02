@@ -33,6 +33,8 @@ export function mapDebtPaymentDoc(id: string, data: DocumentData): DebtPayment {
     debtId: String(data.debtId ?? ''),
     debtKey: String(data.debtKey ?? ''),
     amount: Number(data.amount ?? 0),
+    // Payments recorded before discounts existed were all cash.
+    isDiscount: data.isDiscount === true,
     paymentDate: String(data.paymentDate ?? ''),
     operatorUid: String(data.operatorUid ?? ''),
     createdAt,

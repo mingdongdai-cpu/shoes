@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Timestamp } from 'firebase/firestore';
-import { calculateAccountingDifference, calculateCashTotal, createEmptyCashCounts, filterOrderExpensesByDate, normalizeCashCounts } from './orderAccounting';
+import { calculateExpectedCash, calculateCashTotal, createEmptyCashCounts, filterOrderExpensesByDate, normalizeCashCounts } from './orderAccounting';
 
 test('cash total multiplies every denomination by its note count', () => {
   const counts = createEmptyCashCounts();
@@ -35,9 +35,7 @@ test('daily expenses are filtered by the selected business date', () => {
   assert.deepEqual(filterOrderExpensesByDate(expenses, '2026-08-14').map((expense) => expense.id), ['today']);
 });
 
-test('accounting difference subtracts cash, expenses and debt, then adds debts settled that day', () => {
-  assert.equal(calculateAccountingDifference(500000, 350000, 50000, 100000, 0), 0);
-  assert.equal(calculateAccountingDifference(500000, 420000, 50000, 100000, 70000), 0);
-  assert.equal(calculateAccountingDifference(500000, 390000, 50000, 100000, 70000), 30000);
-  assert.equal(calculateAccountingDifference(500000, 440000, 50000, 100000, 70000), -20000);
+test('expected cash is order sales minus unpaid orders, plus cash repayments, minus expenses', () => {
+  assert.equal(calculateExpectedCash(500000, 100000, 0, 50000), 350000);
+  assert.equal(calculateExpectedCash(500000, 100000, 70000, 50000), 420000);
 });

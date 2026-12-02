@@ -208,11 +208,13 @@ service cloud.firestore {
     }
 
     function isValidDebtPayment(data) {
-      return data.keys().hasOnly(['debtSource', 'debtId', 'debtKey', 'amount', 'paymentDate', 'operatorUid', 'createdAt', 'updatedAt']) &&
+      return data.keys().hasOnly(['debtSource', 'debtId', 'debtKey', 'amount', 'isDiscount', 'paymentDate', 'operatorUid', 'createdAt', 'updatedAt']) &&
              data.debtSource in ['manual', 'customer-order'] &&
              data.debtId is string && data.debtId.size() > 0 &&
              data.debtKey is string && data.debtKey == data.debtSource + ':' + data.debtId &&
              data.amount is int && data.amount > 0 &&
+             // Only an admin can grant a discount.
+             (!('isDiscount' in data) || data.isDiscount == false || (data.isDiscount == true && isAdmin())) &&
              data.paymentDate is string && data.paymentDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
              data.operatorUid is string &&
              data.createdAt is timestamp &&
@@ -467,7 +469,7 @@ service cloud.firestore {
         request.resource.data.debtKey == resource.data.debtKey &&
         request.resource.data.operatorUid == resource.data.operatorUid &&
         request.resource.data.createdAt == resource.data.createdAt &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['amount', 'paymentDate', 'updatedAt']) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['amount', 'isDiscount', 'paymentDate', 'updatedAt']) &&
         canManageDebtPayment(resource.data);
       allow delete: if canManageDebtPayment(resource.data);
     }

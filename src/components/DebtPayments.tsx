@@ -27,9 +27,9 @@ export function DebtPaymentHistory({
   const [payments, setPayments] = useState<DebtPayment[]>([]);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const copy = {
-    fr: { title: 'Historique des encaissements', empty: 'Aucun encaissement enregistré depuis cette amélioration.', edit: 'Modifier l’encaissement', remove: 'Supprimer l’encaissement', confirm: 'Supprimer cet encaissement ? Le total déjà payé sera recalculé.' },
-    zh: { title: '回款明细', empty: '暂无新录入的回款记录。', edit: '编辑回款', remove: '删除回款', confirm: '确定删除这笔回款吗？累计已还和结清状态会自动重算。' },
-    en: { title: 'Payment history', empty: 'No payments recorded since this feature was added.', edit: 'Edit payment', remove: 'Delete payment', confirm: 'Delete this payment? The amount paid will be recalculated.' },
+    fr: { title: 'Historique des encaissements', discount: 'Remise', empty: 'Aucun encaissement enregistré depuis cette amélioration.', edit: 'Modifier l’encaissement', remove: 'Supprimer l’encaissement', confirm: 'Supprimer cet encaissement ? Le total déjà payé sera recalculé.' },
+    zh: { title: '回款明细', discount: '优惠', empty: '暂无新录入的回款记录。', edit: '编辑回款', remove: '删除回款', confirm: '确定删除这笔回款吗？累计已还和结清状态会自动重算。' },
+    en: { title: 'Payment history', discount: 'Discount', empty: 'No payments recorded since this feature was added.', edit: 'Edit payment', remove: 'Delete payment', confirm: 'Delete this payment? The amount paid will be recalculated.' },
   }[language];
 
   useEffect(() => {
@@ -58,7 +58,8 @@ export function DebtPaymentHistory({
           {payments.map((payment) => (
             <div key={payment.id} className="flex items-center gap-2 py-2.5 text-sm">
               <span className="flex min-w-0 flex-1 items-center gap-1.5 font-semibold text-stone-500"><CalendarDays size={14} />{payment.paymentDate}</span>
-              <strong className="shrink-0 text-forest">{formatCurrency(payment.amount)}</strong>
+              {payment.isDiscount && <span className="shrink-0 rounded-full bg-brass/10 px-2 py-0.5 text-[11px] font-bold text-brass">{copy.discount}</span>}
+              <strong className={`shrink-0 ${payment.isDiscount ? 'text-brass' : 'text-forest'}`}>{formatCurrency(payment.amount)}</strong>
               {editable && (
                 <span className="ml-1 inline-flex shrink-0 gap-1">
                   <button type="button" onClick={() => onEdit(payment)} aria-label={copy.edit} title={copy.edit} className="rounded-lg p-1.5 text-brass hover:bg-brass/10"><Pencil size={14} /></button>
@@ -90,6 +91,7 @@ export function DebtPaymentDialog({
   payment,
   formatCurrency,
   language,
+  allowDiscount = false,
   onClose,
   onSave
 }: {
@@ -97,10 +99,12 @@ export function DebtPaymentDialog({
   payment: DebtPayment | null;
   formatCurrency: (value: number) => string;
   language: Language;
+  allowDiscount?: boolean;
   onClose: () => void;
-  onSave: (amount: number, paymentDate: string, paymentId?: string) => Promise<boolean>;
+  onSave: (amount: number, isDiscount: boolean, paymentDate: string, paymentId?: string) => Promise<boolean>;
 }) {
   const [amount, setAmount] = useState(payment ? String(payment.amount) : '');
+  const [isDiscount, setIsDiscount] = useState(payment?.isDiscount ?? false);
   const [paymentDate, setPaymentDate] = useState(payment?.paymentDate ?? getLocalToday());
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -120,7 +124,7 @@ export function DebtPaymentDialog({
       return;
     }
     setSaving(true);
-    const saved = await onSave(normalizedAmount, paymentDate, payment?.id);
+    const saved = await onSave(normalizedAmount, isDiscount, paymentDate, payment?.id);
     setSaving(false);
     if (saved) onClose();
   };
@@ -141,18 +145,30 @@ export function DebtPaymentDialog({
             <div><span className="metric-label block">{copy.paid}</span><strong className="mt-1 block text-sm text-brass">{formatCurrency(target.paidAmount)}</strong></div>
             <div><span className="metric-label block">{copy.remaining}</span><strong className="mt-1 block text-sm text-danger">{formatCurrency(remainingAmount)}</strong></div>
           </div>
+          {allowDiscount && (
+            <div>
+              <div className="segmented-control flex">
+                {([[false, '现金收款'], [true, '优惠减免']] as const).map(([value, label]) => (
+                  <button key={label} type="button" onClick={() => setIsDiscount(value)} className={`segmented-control-item flex-1 px-3 py-2 text-sm font-semibold ${isDiscount === value ? 'segmented-control-item-active' : ''}`}>{label}</button>
+                ))}
+              </div>
+              <p className="mt-2 text-xs font-semibold text-stone-500">
+                {isDiscount ? '优惠会减少欠款，但不算现金，不进 order 当日对账。' : '现金收款会减少欠款，并计入收款当天的 order 当日对账。'}
+              </p>
+            </div>
+          )}
           <label className="block">
-            <span className="mb-2 block text-xs font-bold uppercase tracking-widest text-stone-500">{copy.amount}</span>
+            <span className="mb-2 block text-xs font-bold uppercase tracking-widest text-stone-500">{isDiscount ? '本次优惠金额' : copy.amount}</span>
             <input type="number" required autoFocus inputMode="numeric" min="1" max={maxAmount} step="1" value={amount} onChange={(event) => setAmount(event.target.value)} className="w-full rounded-lg border-stone-200 bg-white px-3 py-3 font-bold focus:border-forest focus:ring-forest/25" />
           </label>
           <label className="block">
-            <span className="mb-2 block text-xs font-bold uppercase tracking-widest text-stone-500">{copy.date}</span>
+            <span className="mb-2 block text-xs font-bold uppercase tracking-widest text-stone-500">{isDiscount ? '优惠日期' : copy.date}</span>
             <input type="date" required value={paymentDate} onChange={(event) => setPaymentDate(event.target.value)} className="w-full rounded-lg border-stone-200 bg-white px-3 py-3 font-bold focus:border-forest focus:ring-forest/25" />
           </label>
           {error && <p className="rounded-lg bg-danger/10 px-3 py-2 text-sm font-semibold text-danger">{error}</p>}
           <div className="flex gap-3 pt-1">
             <button type="button" onClick={onClose} disabled={saving} className="flex-1 rounded-lg border border-stone-200 bg-white py-3 font-bold text-stone-600">{copy.cancel}</button>
-            <button type="submit" disabled={saving} className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-forest py-3 font-bold text-white hover:bg-forest/85 disabled:opacity-60"><Plus size={17} />{saving ? '…' : copy.save}</button>
+            <button type="submit" disabled={saving} className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-forest py-3 font-bold text-white hover:bg-forest/85 disabled:opacity-60"><Plus size={17} />{saving ? '…' : isDiscount && !payment ? '确认优惠' : copy.save}</button>
           </div>
         </form>
       </div>

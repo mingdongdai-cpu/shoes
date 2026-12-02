@@ -1,4 +1,5 @@
 import type { Timestamp } from 'firebase/firestore';
+import type { DashboardMonthPoint } from './lib/salesDashboard';
 
 export interface Product {
   id: string;
@@ -198,6 +199,7 @@ export interface DebtPayment {
   debtId: string;
   debtKey: string;
   amount: number;
+  isDiscount: boolean; // A discount clears debt without any cash changing hands
   paymentDate: string;
   operatorUid: string;
   createdAt: Timestamp;
@@ -270,17 +272,6 @@ export interface SalesPeriodData {
   rows: ProductSalesByPeriod[];
 }
 
-export interface MonthlySalesSeriesItem {
-  monthKey: string;
-  monthLabel: string;
-  salesTotal: number;
-}
-
-export interface MonthlyMoMSeriesItem {
-  monthKey: string;
-  salesMoM: number | null;
-}
-
 export interface HotProductItem {
   productId: string;
   productName: string;
@@ -292,13 +283,20 @@ export interface HotProductItem {
 }
 
 export interface DashboardMetrics {
+  availableYears: number[];
   selectedYear: number;
-  selectedMonthKey: string;
+  currentMonthKey: string;
+  currentMonthDay: number;
   hotMonthKey: string;
-  monthlySalesSeries: MonthlySalesSeriesItem[];
-  monthlyMomSeries: MonthlyMoMSeriesItem[];
+  yearSeries: DashboardMonthPoint[]; // Always January–December of the selected year
+  elapsedMonthCount: number; // Months of the selected year that have started
+  currentYearSalesTotal: number;
   currentMonthSalesTotal: number;
+  // Same-period comparisons for the month in progress; null until loaded or when there is nothing to compare with.
   currentMonthSalesMoM: number | null;
+  currentMonthSalesYoY: number | null;
+  hasLastYearCurrentMonth: boolean;
+  isSamePeriodReady: boolean;
   hotByAmount: HotProductItem[];
   hotByVolume: HotProductItem[];
 }

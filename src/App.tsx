@@ -47,7 +47,7 @@ import { GroupOverviewView } from './components/GroupOverviewView';
 import { areCargoContainerDatesValid, areCargoContainerItemsEqual, buildCargoStockInRemark } from './lib/cargoContainers';
 import { AppShell } from './components/AppShell';
 import { orderText, type OrderLanguage } from './lib/orderLanguage';
-import { formatDateTimeLabel, getPreviousMonthToDateRange, getRangeByMonth, getRangeByPeriod, isWithinRange, getLocalToday, timestampToDate, toIsoWeekInputValue, type ReportPeriod } from './lib/timeWindow';
+import { formatDateTimeLabel, getPreviousMonthToDateRange, getSamePeriodLastYearRange, type TimeRange, getRangeByMonth, getRangeByPeriod, isWithinRange, getLocalToday, timestampToDate, toIsoWeekInputValue, type ReportPeriod } from './lib/timeWindow';
 import { hasDuplicateProductName, normalizeProductName } from './lib/productNames';
 import { aggregateBatchLines, getStockAfterBatchTransaction, getStockAfterTransactionDeletion, type BatchLine } from './lib/inventoryOperations';
 import { isCustomerOrderDebt, isOrderDate, normalizeCustomerOrderDebtHistory, normalizeCustomerOrderPaidAmount, normalizeCustomerOrderUnpaid } from './lib/customerOrders';
@@ -55,6 +55,7 @@ import { calculateCashTotal, normalizeCashCounts } from './lib/orderAccounting';
 import { buildAnalyticsDelta, IN_TOTAL_BASELINE_VALUE, type AnalyticsDelta, type AnalyticsExpenseInput, type AnalyticsTransactionInput } from './lib/analytics';
 import { aggregateCustomerOrdersForInventory } from './lib/customerOrderSync';
 import { calculateRiskByProduct, findSteadilyStockedProductIds } from './lib/productRisk';
+import { buildYearSeries, toMonthKey, type InProgressMonthComparison } from './lib/salesDashboard';
 import { resolveSettlementValue } from './lib/debtRecords';
 import { calculatePaidAmountAfterPaymentChange, getDebtPaymentKey, mapDebtPaymentDoc } from './lib/debtPayments';
 import { applyCashCountDelta, calculateCashContributionAfterCountChange, calculateCashCountTotal, calculateCurrentInventoryTotal, calculateOutstandingDebtTotal } from './lib/homeOverview';
@@ -347,6 +348,19 @@ function mapAnalyticsMonth(id: string, data: DocumentData): AnalyticsMonth {
   };
 }
 
+// Sales amount of every stock-out between the two moments of `range`.
+async function fetchOutSalesTotal(range: TimeRange): Promise<number> {
+  const snapshot = await getDocs(query(
+    collection(db, 'transactions'),
+    where('occurredAt', '>=', Timestamp.fromDate(range.start)),
+    where('occurredAt', '<=', Timestamp.fromDate(range.end))
+  ));
+  return snapshot.docs
+    .map((itemDoc) => mapTransactionDoc(itemDoc.id, itemDoc.data()))
+    .filter((transaction) => transaction.type === 'out')
+    .reduce((total, transaction) => total + transaction.quantity * transaction.unitPrice, 0);
+}
+
 function analyticsTransactionInput(transaction: Transaction): AnalyticsTransactionInput {
   return { ...transaction, occurredAt: transaction.occurredAt.toDate() };
 }
@@ -593,6 +607,8 @@ export default function App() {
   const [reportStartDate, setReportStartDate] = useState(getLocalToday());
   const [reportEndDate, setReportEndDate] = useState(getLocalToday());
   const [dashboardHotMonth, setDashboardHotMonth] = useState(getTogoMonth());
+  const [dashboardYear, setDashboardYear] = useState(() => new Date().getFullYear());
+  const [dashboardSamePeriod, setDashboardSamePeriod] = useState<InProgressMonthComparison | null>(null);
   const [customerOrdersDate, setCustomerOrdersDate] = useState(getLocalToday());
   const [accountingDate, setAccountingDate] = useState(getLocalToday());
   const [adminOrderAccountingDate, setAdminOrderAccountingDate] = useState(getLocalToday());
@@ -853,23 +869,32 @@ export default function App() {
     if (!user || user.role === 'order' || currentView !== 'home' || selectedMonth !== getTogoMonth()) return;
 
     let cancelled = false;
-    const range = getPreviousMonthToDateRange(new Date());
-    getDocs(query(
-      collection(db, 'transactions'),
-      where('occurredAt', '>=', Timestamp.fromDate(range.start)),
-      where('occurredAt', '<=', Timestamp.fromDate(range.end))
-    )).then((snapshot) => {
-      if (cancelled) return;
-      setPreviousMonthToDateSales(snapshot.docs
-        .map((itemDoc) => mapTransactionDoc(itemDoc.id, itemDoc.data()))
-        .filter((transaction) => transaction.type === 'out')
-        .reduce((total, transaction) => total + transaction.quantity * transaction.unitPrice, 0));
+    fetchOutSalesTotal(getPreviousMonthToDateRange(new Date())).then((total) => {
+      if (!cancelled) setPreviousMonthToDateSales(total);
     }).catch((error) => handleFirestoreError(error, OperationType.GET, 'transactions'));
 
     return () => {
       cancelled = true;
     };
   }, [user, currentView, selectedMonth]);
+
+  useEffect(() => {
+    setDashboardSamePeriod(null);
+    if (!user || user.role === 'order' || currentView !== 'dashboard') return;
+
+    let cancelled = false;
+    const now = new Date();
+    Promise.all([
+      fetchOutSalesTotal(getPreviousMonthToDateRange(now)),
+      fetchOutSalesTotal(getSamePeriodLastYearRange(now))
+    ]).then(([previousMonthToDate, lastYearToDate]) => {
+      if (!cancelled) setDashboardSamePeriod({ monthKey: getTogoMonth(), previousMonthToDate, lastYearToDate });
+    }).catch((error) => handleFirestoreError(error, OperationType.GET, 'transactions'));
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user, currentView]);
 
   useEffect(() => {
     setProductStockAdjustments([]);
@@ -1206,9 +1231,11 @@ export default function App() {
         collection(db, 'debtPayments'),
         where('paymentDate', '==', selectedAccountingDate)
       ), (snapshot) => {
-        setDebtRepaymentTotal(snapshot.docs.reduce((total, itemDoc) => (
-          total + mapDebtPaymentDoc(itemDoc.id, itemDoc.data()).amount
-        ), 0));
+        // Discounts reduce the debt but bring in no cash, so they stay out of the cash reconciliation.
+        setDebtRepaymentTotal(snapshot.docs
+          .map((itemDoc) => mapDebtPaymentDoc(itemDoc.id, itemDoc.data()))
+          .filter((payment) => !payment.isDiscount)
+          .reduce((total, payment) => total + payment.amount, 0));
       }, (error) => handleFirestoreError(error, OperationType.GET, 'debtPayments'));
       return () => {
         unsubscribeCash();
@@ -1295,19 +1322,16 @@ export default function App() {
 
   const dashboardMetrics = useMemo<DashboardMetrics>(() => {
     const now = new Date();
-    const selectedYear = now.getFullYear();
-    const currentMonthIndex = now.getMonth();
-    const selectedMonthKey = `${selectedYear}-${`${currentMonthIndex + 1}`.padStart(2, '0')}`;
-
+    const currentYear = now.getFullYear();
+    const currentMonthKey = toMonthKey(currentYear, now.getMonth() + 1);
     const summaryByMonth = new Map(analyticsMonths.map((item) => [item.monthKey, item]));
-    const monthlyBuckets = Array.from({ length: currentMonthIndex + 1 }, (_, monthIndex) => {
-      const monthKey = `${selectedYear}-${`${monthIndex + 1}`.padStart(2, '0')}`;
-      return {
-        monthKey,
-        monthLabel: `${monthIndex + 1}月`,
-        salesTotal: summaryByMonth.get(monthKey)?.outAmount ?? 0
-      };
-    });
+    const salesByMonth = new Map(analyticsMonths.map((item) => [item.monthKey, item.outAmount]));
+    const availableYears = [...new Set([...analyticsMonths.map((item) => item.year), currentYear])].sort((left, right) => left - right);
+    const selectedYear = availableYears.includes(dashboardYear) ? dashboardYear : currentYear;
+
+    const yearSeries = buildYearSeries(salesByMonth, selectedYear, 12, dashboardSamePeriod);
+    const currentYearSeries = buildYearSeries(salesByMonth, currentYear, now.getMonth() + 1, dashboardSamePeriod);
+    const currentMonthPoint = currentYearSeries[currentYearSeries.length - 1];
 
     type ProductAggItem = {
       productId: string;
@@ -1335,33 +1359,6 @@ export default function App() {
       });
     }
 
-    const monthlySalesSeries = monthlyBuckets.map((bucket) => ({
-      monthKey: bucket.monthKey,
-      monthLabel: bucket.monthLabel,
-      salesTotal: bucket.salesTotal
-    }));
-
-    const monthlyMomSeries = monthlyBuckets.map((bucket, index) => {
-      if (index === 0) {
-        return {
-          monthKey: bucket.monthKey,
-          salesMoM: null
-        };
-      }
-
-      const previous = monthlyBuckets[index - 1];
-      const salesMoM = previous.salesTotal > 0
-        ? ((bucket.salesTotal - previous.salesTotal) / previous.salesTotal) * 100
-        : null;
-
-      return {
-        monthKey: bucket.monthKey,
-        salesMoM
-      };
-    });
-
-    const currentMonthSalesTotal = monthlyBuckets[currentMonthIndex]?.salesTotal ?? 0;
-    const currentMonthSalesMoM = monthlyMomSeries[monthlyMomSeries.length - 1]?.salesMoM ?? null;
 
     const currentMonthProducts = [...hotMonthByProduct.values()];
     const totalAmount = currentMonthProducts.reduce((sum, item) => sum + item.amount, 0);
@@ -1402,17 +1399,23 @@ export default function App() {
       }));
 
     return {
+      availableYears,
       selectedYear,
-      selectedMonthKey,
+      currentMonthKey,
+      currentMonthDay: now.getDate(),
       hotMonthKey: dashboardHotMonth,
-      monthlySalesSeries,
-      monthlyMomSeries,
-      currentMonthSalesTotal,
-      currentMonthSalesMoM,
+      yearSeries,
+      elapsedMonthCount: selectedYear === currentYear ? now.getMonth() + 1 : 12,
+      currentYearSalesTotal: currentYearSeries.reduce((total, point) => total + point.salesTotal, 0),
+      currentMonthSalesTotal: currentMonthPoint.salesTotal,
+      currentMonthSalesMoM: dashboardSamePeriod ? currentMonthPoint.mom : null,
+      currentMonthSalesYoY: dashboardSamePeriod ? currentMonthPoint.yoy : null,
+      hasLastYearCurrentMonth: currentMonthPoint.previousYearSalesTotal !== null,
+      isSamePeriodReady: dashboardSamePeriod !== null,
       hotByAmount,
       hotByVolume
     };
-  }, [analyticsMonths, products, dashboardHotMonth]);
+  }, [analyticsMonths, products, dashboardHotMonth, dashboardYear, dashboardSamePeriod]);
 
   // --- Actions ---
   const handleLogin = async (username: string, pass: string, rememberLogin: boolean) => {
@@ -3094,6 +3097,7 @@ export default function App() {
   const saveDebtPayment = async (
     target: DebtPaymentTarget,
     amount: number,
+    isDiscount: boolean,
     paymentDate: string,
     paymentId?: string
   ) => {
@@ -3101,7 +3105,7 @@ export default function App() {
       showToast(debtMessage('Saisissez un montant et une date valides', '请输入正确的收款金额和日期', 'Enter a valid payment amount and date'), 'error');
       return false;
     }
-    if (target.debtSource === 'manual' && user?.role !== 'admin') {
+    if ((target.debtSource === 'manual' || isDiscount) && user?.role !== 'admin') {
       showToast('权限不足', 'error');
       return false;
     }
@@ -3161,13 +3165,14 @@ export default function App() {
 
         const now = Timestamp.now();
         if (paymentId) {
-          trx.update(paymentRef, { amount, paymentDate, updatedAt: now });
+          trx.update(paymentRef, { amount, isDiscount, paymentDate, updatedAt: now });
         } else {
           trx.set(paymentRef, {
             debtSource: target.debtSource,
             debtId: target.debtId,
             debtKey: getDebtPaymentKey(target.debtSource, target.debtId),
             amount,
+            isDiscount,
             paymentDate,
             operatorUid: currentUid,
             createdAt: now,
@@ -3175,7 +3180,9 @@ export default function App() {
           });
         }
       });
-      showToast(paymentId ? debtMessage('Encaissement modifié', '回款修改成功', 'Payment updated') : debtMessage('Encaissement enregistré', '收款已登记', 'Payment recorded'));
+      showToast(paymentId
+        ? debtMessage('Encaissement modifié', '回款修改成功', 'Payment updated')
+        : isDiscount ? '优惠已登记' : debtMessage('Encaissement enregistré', '收款已登记', 'Payment recorded'));
       return true;
     } catch (error) {
       const message = user?.role === 'order'
@@ -3515,6 +3522,7 @@ export default function App() {
               <DashboardView
                 metrics={dashboardMetrics}
                 setHotMonth={setDashboardHotMonth}
+                setYear={setDashboardYear}
                 formatCurrency={formatCurrency}
                 formatStock={formatStock}
               />

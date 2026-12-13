@@ -24,12 +24,13 @@ import {
   Banknote,
   ReceiptText,
   RotateCcw,
+  BadgePercent,
   X,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Timestamp } from 'firebase/firestore';
 import { CustomerOrder, CustomerOrderItem, DashboardMetrics, OrderProduct, Product, ProductRiskMetrics, ProductStockAdjustment, Transaction, User, Expense, Debt, DebtPayment, DebtPaymentTarget, SalesPeriodData, OrderCashCount, OrderDailyExpense } from '../types';
-import { formatDateInputValue, formatDateTimeLabel, getRangeByMonth, isWithinRange, parseIsoWeek, toIsoWeekInputValue, toLocalDateInputValue, type ReportPeriod } from '../lib/timeWindow';
+import { formatDateInputValue, formatDateTimeLabel, getLocalToday, getRangeByMonth, isWithinRange, parseIsoWeek, toIsoWeekInputValue, toLocalDateInputValue, type ReportPeriod } from '../lib/timeWindow';
 import { findUniqueProductByName } from '../lib/productNames';
 import { buildCustomerOrderTotals, getCustomerOrderOutstanding, shouldShowCustomerOrderInDebtHistory } from '../lib/customerOrders';
 import { CustomerOrdersPanel } from './OrderViews';
@@ -4988,6 +4989,8 @@ export const DebtsView = ({
   const [isEditing, setIsEditing] = useState(false);
   const [paymentTarget, setPaymentTarget] = useState<DebtPaymentTarget | null>(null);
   const [editingPayment, setEditingPayment] = useState<DebtPayment | null>(null);
+  const [discountSettleDebt, setDiscountSettleDebt] = useState<AdminDebtRow | null>(null);
+  const [isDiscountSettling, setIsDiscountSettling] = useState(false);
   const dateLabel = date.replaceAll('-', '/');
   const debtRows = useMemo<AdminDebtRow[]>(() => [
     ...debts.map((debt) => ({
@@ -5060,6 +5063,20 @@ export const DebtsView = ({
   const closeEditModal = () => {
     if (isEditing) return;
     setEditingDebt(null);
+  };
+
+  // Clears the whole remaining balance as a discount dated today, so no cash is counted for it.
+  const confirmDiscountSettle = async () => {
+    if (!discountSettleDebt || isDiscountSettling) return;
+    setIsDiscountSettling(true);
+    const saved = await saveDebtPayment(
+      paymentTargetFor(discountSettleDebt),
+      discountSettleDebt.amount - discountSettleDebt.paidAmount,
+      true,
+      getLocalToday()
+    );
+    setIsDiscountSettling(false);
+    if (saved) setDiscountSettleDebt(null);
   };
 
   const handleUpdate = async (event: React.FormEvent) => {
@@ -5193,13 +5210,13 @@ export const DebtsView = ({
         <div className="overflow-x-auto custom-scrollbar">
           <table className="w-full min-w-[50rem] table-fixed text-left xl:min-w-0">
             <colgroup>
-              <col className="w-[17%]" />
-              <col className="w-[13%]" />
-              <col className="w-[13%]" />
               <col className="w-[16%]" />
-              <col className="w-[14%]" />
-              <col className="w-[14%]" />
               <col className="w-[13%]" />
+              <col className="w-[13%]" />
+              <col className="w-[14%]" />
+              <col className="w-[12%]" />
+              <col className="w-[13%]" />
+              <col className="w-[19%]" />
             </colgroup>
             <thead>
               <tr className="border-b border-stone-200">
@@ -5209,7 +5226,7 @@ export const DebtsView = ({
                 <th className="py-2 text-xs font-bold text-stone-500">剩余金额</th>
                 <th className="py-2 text-xs font-bold text-stone-500">欠款日期</th>
                 <th className="py-2 text-xs font-bold text-stone-500">还款结清日期</th>
-                <th className="py-2 text-right text-xs font-bold text-stone-500">操作</th>
+                <th className="py-2 text-center text-xs font-bold text-stone-500">操作</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-white/10">
@@ -5244,7 +5261,7 @@ export const DebtsView = ({
                         <span title={isSettled ? '历史记录未保存结清日期' : undefined}>—</span>
                       )}
                     </td>
-                    <td className="py-4 text-right">
+                    <td className="py-4 text-center">
                       <div className="inline-flex items-center gap-2">
                         <button
                           type="button"
@@ -5266,6 +5283,18 @@ export const DebtsView = ({
                             className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-forest text-white shadow-md transition-colors hover:bg-forest/85 disabled:cursor-not-allowed disabled:bg-stone-200 disabled:text-stone-400 disabled:shadow-none"
                           >
                             <HandCoins size={17} />
+                          </button>
+                        )}
+                        {!isSettled && (
+                          <button
+                            type="button"
+                            disabled={user?.role !== 'admin'}
+                            onClick={() => setDiscountSettleDebt(debt)}
+                            aria-label={`把 ${debt.customerName} 的剩余欠款作为优惠结清`}
+                            title="优惠结清：剩余金额全部算作优惠"
+                            className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-oxblood text-white shadow-md transition-colors hover:bg-oxblood/85 disabled:cursor-not-allowed disabled:bg-stone-200 disabled:text-stone-400 disabled:shadow-none"
+                          >
+                            <BadgePercent size={17} />
                           </button>
                         )}
                       </div>
@@ -5399,6 +5428,26 @@ export const DebtsView = ({
           </div>
         )}
       </AnimatePresence>
+      {discountSettleDebt && (
+        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-stone-900/35 p-4">
+          <div role="alertdialog" aria-modal="true" aria-labelledby="discount-settle-title" className="w-full max-w-sm rounded-xl border border-stone-200 bg-[#fffefa] shadow-2xl">
+            <div className="border-b border-stone-200 px-6 py-5">
+              <h2 id="discount-settle-title" className="display-title text-2xl">优惠结清？</h2>
+              <p className="mt-1 text-sm font-semibold text-stone-500">{discountSettleDebt.customerName}</p>
+            </div>
+            <div className="space-y-2 px-6 py-4 text-sm">
+              <div className="flex justify-between"><span className="font-semibold text-stone-500">原欠款</span><span className="font-bold tabular-nums text-ochre">{formatCurrency(discountSettleDebt.amount)}</span></div>
+              <div className="flex justify-between"><span className="font-semibold text-stone-500">已还</span><span className="font-bold tabular-nums text-brass">{formatCurrency(discountSettleDebt.paidAmount)}</span></div>
+              <div className="flex justify-between border-t border-stone-200 pt-2"><span className="font-bold text-stone-800">本次优惠</span><span className="font-bold tabular-nums text-oxblood">{formatCurrency(discountSettleDebt.amount - discountSettleDebt.paidAmount)}</span></div>
+              <p className="pt-1 text-xs font-semibold text-stone-500">剩余金额全部记为今天的优惠，这笔欠款随即结清。优惠不算现金，不进 order 当日对账。</p>
+            </div>
+            <div className="flex gap-3 border-t border-stone-200 px-6 py-4">
+              <button type="button" onClick={() => setDiscountSettleDebt(null)} disabled={isDiscountSettling} className="flex-1 rounded-lg border border-stone-200 bg-white py-3 font-bold text-stone-600">取消</button>
+              <button type="button" onClick={() => void confirmDiscountSettle()} disabled={isDiscountSettling} className="flex-1 rounded-lg bg-oxblood py-3 font-bold text-white hover:bg-oxblood/85 disabled:opacity-60">{isDiscountSettling ? '…' : '确认优惠结清'}</button>
+            </div>
+          </div>
+        </div>
+      )}
       {paymentTarget && (
         <DebtPaymentDialog
           target={paymentTarget}

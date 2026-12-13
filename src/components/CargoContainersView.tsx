@@ -511,7 +511,8 @@ export function CargoContainersView({ containers, products, canEdit, saveCargoCo
                 </section>
 
                 {errorMessage && <p role="alert" className="rounded-lg border border-danger/25 bg-danger/10 px-4 py-3 text-sm font-semibold text-danger">{errorMessage}</p>}
-                <div className="flex flex-col-reverse gap-3 border-t border-stone-200 pt-5 sm:flex-row sm:justify-end">
+                {/* Stays pinned to the bottom of the dialog while a long product list scrolls. */}
+                <div className="sticky bottom-0 z-10 -mx-6 -mb-6 flex flex-col-reverse gap-3 border-t border-stone-200 bg-[var(--surface)] px-6 py-4 sm:flex-row sm:justify-end">
                   <button type="button" onClick={closeForm} disabled={isSaving} className="button-secondary rounded-lg px-5 py-3 text-sm font-bold">取消</button>
                   <button type="submit" disabled={isSaving} className="button-primary flex items-center justify-center gap-2 rounded-lg px-5 py-3 text-sm font-bold disabled:opacity-50"><Package size={17} />{isSaving ? '保存中…' : editingContainer ? '保存修改' : '保存货柜'}</button>
                 </div>

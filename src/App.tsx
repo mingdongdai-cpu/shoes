@@ -1255,7 +1255,7 @@ export default function App() {
       return isWithinRange(t.occurredAt, currentReportRange);
     });
 
-    const reportMap: Record<string, { name: string, quantity: number, amount: number, spec: number }> = {};
+    const reportMap: Record<string, { name: string, quantity: number, amount: number, spec: number, stock: number | null }> = {};
     filtered.forEach(t => {
       if (!reportMap[t.productId]) {
         const p = products.find(prod => prod.id === t.productId);
@@ -1263,7 +1263,8 @@ export default function App() {
           name: p?.name || '未知商品', 
           quantity: 0, 
           amount: 0,
-          spec: p?.spec || 1
+          spec: p?.spec || 1,
+          stock: p ? p.stock : null
         };
       }
       reportMap[t.productId].quantity += t.quantity;

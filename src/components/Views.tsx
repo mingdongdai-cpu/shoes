@@ -280,6 +280,7 @@ interface SalesReportItem {
   quantity: number;
   amount: number;
   spec: number;
+  stock: number | null;
 }
 
 interface HomeViewProps {
@@ -555,6 +556,7 @@ export const HomeView = ({
               <tr>
                 <th className="px-5 py-3.5">商品名称</th>
                 <th className="px-5 py-3.5">销售数量</th>
+                <th className="px-5 py-3.5">剩余库存</th>
                 <th className="px-5 py-3.5 text-right">销售金额</th>
               </tr>
             </thead>
@@ -563,12 +565,13 @@ export const HomeView = ({
                 <tr key={`${item.name}-${idx}`}>
                   <td className="px-5 py-4 text-sm font-semibold text-stone-800">{item.name}</td>
                   <td className="px-5 py-4 text-sm text-stone-600">{formatStock(item.quantity, item.spec)}</td>
+                  <td className="px-5 py-4 text-sm text-stone-600">{item.stock === null ? '—' : formatStock(item.stock, item.spec)}</td>
                   <td className="px-5 py-4 text-right text-sm font-semibold tabular-nums text-stone-800">{formatCurrency(item.amount)}</td>
                 </tr>
               ))}
               {salesReport.items.length === 0 && (
                 <tr>
-                  <td colSpan={3} className="px-5 py-12 text-center text-sm text-stone-400">该期间暂无销售记录</td>
+                  <td colSpan={4} className="px-5 py-12 text-center text-sm text-stone-400">该期间暂无销售记录</td>
                 </tr>
               )}
             </tbody>

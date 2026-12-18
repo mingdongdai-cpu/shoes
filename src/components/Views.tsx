@@ -25,6 +25,7 @@ import {
   ReceiptText,
   RotateCcw,
   BadgePercent,
+  ChevronDown,
   X,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
@@ -4994,6 +4995,8 @@ export const DebtsView = ({
   const [editingPayment, setEditingPayment] = useState<DebtPayment | null>(null);
   const [discountSettleDebt, setDiscountSettleDebt] = useState<AdminDebtRow | null>(null);
   const [isDiscountSettling, setIsDiscountSettling] = useState(false);
+  const [debtListMode, setDebtListMode] = useState<'detail' | 'customer'>('detail');
+  const [expandedCustomer, setExpandedCustomer] = useState<string | null>(null);
   const dateLabel = date.replaceAll('-', '/');
   const debtRows = useMemo<AdminDebtRow[]>(() => [
     ...debts.map((debt) => ({
@@ -5031,6 +5034,27 @@ export const DebtsView = ({
     () => debtRows.slice().sort(compareDebtRecords),
     [debtRows]
   );
+  const unsettledDebts = useMemo(
+    () => sortedDebts.filter((debt) => debt.amount - debt.paidAmount > 0),
+    [sortedDebts]
+  );
+  // One group per customer name, ignoring case and surrounding spaces; each group keeps every record, settled ones included.
+  const customerGroups = useMemo(() => {
+    const groups = new Map<string, AdminDebtRow[]>();
+    sortedDebts.forEach((debt) => {
+      const key = debt.customerName.trim().toLowerCase();
+      groups.set(key, [...(groups.get(key) ?? []), debt]);
+    });
+    return Array.from(groups, ([key, rows]) => ({
+      key,
+      name: rows[0].customerName.trim(),
+      rows,
+      outstanding: rows.reduce((total, debt) => total + Math.max(0, debt.amount - debt.paidAmount), 0),
+      totalAmount: rows.reduce((total, debt) => total + debt.amount, 0),
+      settledCount: rows.filter((debt) => debt.amount - debt.paidAmount <= 0).length,
+      latestDate: rows.reduce((latest, debt) => (debt.date > latest ? debt.date : latest), '')
+    })).sort((a, b) => b.outstanding - a.outstanding || b.latestDate.localeCompare(a.latestDate) || a.name.localeCompare(b.name));
+  }, [sortedDebts]);
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -5081,6 +5105,117 @@ export const DebtsView = ({
     setIsDiscountSettling(false);
     if (saved) setDiscountSettleDebt(null);
   };
+
+  const renderDebtTable = (rows: AdminDebtRow[], emptyText: string) => (
+        <div className="overflow-x-auto custom-scrollbar">
+          <table className="w-full min-w-[50rem] table-fixed text-left xl:min-w-0">
+            <colgroup>
+              <col className="w-[16%]" />
+              <col className="w-[13%]" />
+              <col className="w-[13%]" />
+              <col className="w-[14%]" />
+              <col className="w-[12%]" />
+              <col className="w-[13%]" />
+              <col className="w-[19%]" />
+            </colgroup>
+            <thead>
+              <tr className="border-b border-stone-200">
+                <th className="py-2 text-xs font-bold text-stone-500">客户名</th>
+                <th className="py-2 text-xs font-bold text-stone-500">原欠款</th>
+                <th className="py-2 text-xs font-bold text-stone-500">已还金额</th>
+                <th className="py-2 text-xs font-bold text-stone-500">剩余金额</th>
+                <th className="py-2 text-xs font-bold text-stone-500">欠款日期</th>
+                <th className="py-2 text-xs font-bold text-stone-500">还款结清日期</th>
+                <th className="py-2 text-center text-xs font-bold text-stone-500">操作</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-white/10">
+              {rows.map((debt) => {
+                const remainingAmount = debt.amount - debt.paidAmount;
+                const isSettled = remainingAmount <= 0;
+                return (
+                  <tr key={debt.key} className="transition-colors hover:bg-white">
+                    <td className="py-4 text-sm font-bold text-stone-800">
+                      <span className="block">{debt.customerName}</span>
+                      {debt.source === 'customer-order' && (
+                        <span className="mt-1 inline-flex rounded-full bg-brass/10 px-2 py-0.5 text-[11px] font-bold text-brass">客户订单</span>
+                      )}
+                    </td>
+                    <td className="py-4 text-sm font-semibold text-ochre">{formatCurrency(debt.amount)}</td>
+                    <td className="py-4 text-sm font-bold text-brass">{formatCurrency(debt.paidAmount)}</td>
+                    <td className="py-4 text-sm font-semibold">
+                      {isSettled ? (
+                        <span className="inline-flex items-center gap-1.5 text-forest">
+                          <CheckCircle2 size={16} />
+                          已结清
+                        </span>
+                      ) : (
+                        <span className="text-danger">{formatCurrency(remainingAmount)}</span>
+                      )}
+                    </td>
+                    <td className="py-4 text-sm font-medium text-stone-500">
+                      {debt.date}
+                    </td>
+                    <td className="py-4 text-sm font-medium text-stone-500">
+                      {isSettled && debt.settledDate ? debt.settledDate : (
+                        <span title={isSettled ? '历史记录未保存结清日期' : undefined}>—</span>
+                      )}
+                    </td>
+                    <td className="py-4 text-center">
+                      <div className="inline-flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={user?.role !== 'admin'}
+                          onClick={() => openEditModal(debt)}
+                          aria-label={`编辑 ${debt.customerName} 的欠账`}
+                          title="编辑欠账"
+                          className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-brass text-white shadow-md transition-colors hover:bg-brass/85 disabled:cursor-not-allowed disabled:bg-stone-200 disabled:text-stone-400 disabled:shadow-none"
+                        >
+                          <Pencil size={16} />
+                        </button>
+                        {!isSettled && (
+                          <button
+                            type="button"
+                            disabled={user?.role !== 'admin'}
+                            onClick={() => { setEditingPayment(null); setPaymentTarget(paymentTargetFor(debt)); }}
+                            aria-label={`登记 ${debt.customerName} 的收款`}
+                            title="登记收款"
+                            className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-forest text-white shadow-md transition-colors hover:bg-forest/85 disabled:cursor-not-allowed disabled:bg-stone-200 disabled:text-stone-400 disabled:shadow-none"
+                          >
+                            <HandCoins size={17} />
+                          </button>
+                        )}
+                        {!isSettled && (
+                          <button
+                            type="button"
+                            disabled={user?.role !== 'admin'}
+                            onClick={() => setDiscountSettleDebt(debt)}
+                            aria-label={`把 ${debt.customerName} 的剩余欠款作为优惠结清`}
+                            title="优惠结清：剩余金额全部算作优惠"
+                            className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-oxblood text-white shadow-md transition-colors hover:bg-oxblood/85 disabled:cursor-not-allowed disabled:bg-stone-200 disabled:text-stone-400 disabled:shadow-none"
+                          >
+                            <BadgePercent size={17} />
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+              {rows.length === 0 && (
+                <tr>
+                  <td colSpan={7} className="py-20 text-center">
+                    <div className="flex flex-col items-center gap-2 text-stone-400">
+                      <HandCoins size={48} className="mb-2 opacity-20" />
+                      <div className="font-bold">{emptyText}</div>
+                    </div>
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+  );
 
   const handleUpdate = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -5205,119 +5340,77 @@ export const DebtsView = ({
             <History size={24} className="text-stone-600" />
             欠款明细
           </h2>
-          <div className="rounded-full border border-stone-200 bg-white px-4 py-1.5 text-sm font-bold text-stone-400">
-            共 {debtRows.length} 笔记录
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="segmented-control flex">
+              {([
+                ['detail', '未结清明细'],
+                ['customer', '按客户名分类'],
+              ] as const).map(([mode, label]) => (
+                <button
+                  type="button"
+                  key={mode}
+                  onClick={() => setDebtListMode(mode)}
+                  className={`segmented-control-item px-3 py-2 text-xs font-semibold ${debtListMode === mode ? 'segmented-control-item-active' : ''}`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div className="rounded-full border border-stone-200 bg-white px-4 py-1.5 text-sm font-bold text-stone-400">
+              {debtListMode === 'detail' ? `共 ${unsettledDebts.length} 笔未结清` : `共 ${customerGroups.length} 位客户`}
+            </div>
           </div>
         </div>
 
-        <div className="overflow-x-auto custom-scrollbar">
-          <table className="w-full min-w-[50rem] table-fixed text-left xl:min-w-0">
-            <colgroup>
-              <col className="w-[16%]" />
-              <col className="w-[13%]" />
-              <col className="w-[13%]" />
-              <col className="w-[14%]" />
-              <col className="w-[12%]" />
-              <col className="w-[13%]" />
-              <col className="w-[19%]" />
-            </colgroup>
-            <thead>
-              <tr className="border-b border-stone-200">
-                <th className="py-2 text-xs font-bold text-stone-500">客户名</th>
-                <th className="py-2 text-xs font-bold text-stone-500">原欠款</th>
-                <th className="py-2 text-xs font-bold text-stone-500">已还金额</th>
-                <th className="py-2 text-xs font-bold text-stone-500">剩余金额</th>
-                <th className="py-2 text-xs font-bold text-stone-500">欠款日期</th>
-                <th className="py-2 text-xs font-bold text-stone-500">还款结清日期</th>
-                <th className="py-2 text-center text-xs font-bold text-stone-500">操作</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-white/10">
-              {sortedDebts.map((debt) => {
-                const remainingAmount = debt.amount - debt.paidAmount;
-                const isSettled = remainingAmount <= 0;
-                return (
-                  <tr key={debt.key} className="transition-colors hover:bg-white">
-                    <td className="py-4 text-sm font-bold text-stone-800">
-                      <span className="block">{debt.customerName}</span>
-                      {debt.source === 'customer-order' && (
-                        <span className="mt-1 inline-flex rounded-full bg-brass/10 px-2 py-0.5 text-[11px] font-bold text-brass">客户订单</span>
-                      )}
-                    </td>
-                    <td className="py-4 text-sm font-semibold text-ochre">{formatCurrency(debt.amount)}</td>
-                    <td className="py-4 text-sm font-bold text-brass">{formatCurrency(debt.paidAmount)}</td>
-                    <td className="py-4 text-sm font-semibold">
-                      {isSettled ? (
-                        <span className="inline-flex items-center gap-1.5 text-forest">
-                          <CheckCircle2 size={16} />
-                          已结清
-                        </span>
-                      ) : (
-                        <span className="text-danger">{formatCurrency(remainingAmount)}</span>
-                      )}
-                    </td>
-                    <td className="py-4 text-sm font-medium text-stone-500">
-                      {debt.date}
-                    </td>
-                    <td className="py-4 text-sm font-medium text-stone-500">
-                      {isSettled && debt.settledDate ? debt.settledDate : (
-                        <span title={isSettled ? '历史记录未保存结清日期' : undefined}>—</span>
-                      )}
-                    </td>
-                    <td className="py-4 text-center">
-                      <div className="inline-flex items-center gap-2">
-                        <button
-                          type="button"
-                          disabled={user?.role !== 'admin'}
-                          onClick={() => openEditModal(debt)}
-                          aria-label={`编辑 ${debt.customerName} 的欠账`}
-                          title="编辑欠账"
-                          className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-brass text-white shadow-md transition-colors hover:bg-brass/85 disabled:cursor-not-allowed disabled:bg-stone-200 disabled:text-stone-400 disabled:shadow-none"
-                        >
-                          <Pencil size={16} />
-                        </button>
-                        {!isSettled && (
-                          <button
-                            type="button"
-                            disabled={user?.role !== 'admin'}
-                            onClick={() => { setEditingPayment(null); setPaymentTarget(paymentTargetFor(debt)); }}
-                            aria-label={`登记 ${debt.customerName} 的收款`}
-                            title="登记收款"
-                            className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-forest text-white shadow-md transition-colors hover:bg-forest/85 disabled:cursor-not-allowed disabled:bg-stone-200 disabled:text-stone-400 disabled:shadow-none"
-                          >
-                            <HandCoins size={17} />
-                          </button>
-                        )}
-                        {!isSettled && (
-                          <button
-                            type="button"
-                            disabled={user?.role !== 'admin'}
-                            onClick={() => setDiscountSettleDebt(debt)}
-                            aria-label={`把 ${debt.customerName} 的剩余欠款作为优惠结清`}
-                            title="优惠结清：剩余金额全部算作优惠"
-                            className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-oxblood text-white shadow-md transition-colors hover:bg-oxblood/85 disabled:cursor-not-allowed disabled:bg-stone-200 disabled:text-stone-400 disabled:shadow-none"
-                          >
-                            <BadgePercent size={17} />
-                          </button>
-                        )}
+        {debtListMode === 'detail' ? renderDebtTable(unsettledDebts, '暂无未结清欠款') : (
+          <div className="space-y-3">
+            {customerGroups.map((group) => {
+              const isOpen = expandedCustomer === group.key;
+              return (
+                <div key={group.key} className="overflow-hidden rounded-xl border border-stone-200 bg-white">
+                  <button
+                    type="button"
+                    onClick={() => setExpandedCustomer(isOpen ? null : group.key)}
+                    aria-expanded={isOpen}
+                    className="flex w-full flex-wrap items-center justify-between gap-4 px-5 py-4 text-left transition-colors hover:bg-stone-50"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-base font-bold text-stone-800">{group.name}</div>
+                      <div className="mt-1 text-xs font-medium text-stone-500">
+                        共欠 {group.rows.length} 次 · 已结清 {group.settledCount} 次 · 累计 {formatCurrency(group.totalAmount)} · 最近 {group.latestDate}
                       </div>
-                    </td>
-                  </tr>
-                );
-              })}
-              {debtRows.length === 0 && (
-                <tr>
-                  <td colSpan={7} className="py-20 text-center">
-                    <div className="flex flex-col items-center gap-2 text-stone-400">
-                      <HandCoins size={48} className="mb-2 opacity-20" />
-                      <div className="font-bold">暂无欠账记录</div>
                     </div>
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
+                    <div className="flex items-center gap-3">
+                      {group.outstanding > 0 ? (
+                        <div className="text-right">
+                          <div className="text-[11px] font-bold text-stone-400">当前欠款</div>
+                          <div className="text-lg font-semibold text-danger">{formatCurrency(group.outstanding)}</div>
+                        </div>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-forest">
+                          <CheckCircle2 size={16} />
+                          已全部结清
+                        </span>
+                      )}
+                      <ChevronDown size={18} className={`text-stone-400 transition-transform ${isOpen ? 'rotate-180' : ''}`} />
+                    </div>
+                  </button>
+                  {isOpen && (
+                    <div className="border-t border-stone-200 px-5 pb-2">
+                      {renderDebtTable(group.rows, '暂无欠账记录')}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+            {customerGroups.length === 0 && (
+              <div className="flex flex-col items-center gap-2 py-20 text-stone-400">
+                <HandCoins size={48} className="mb-2 opacity-20" />
+                <div className="font-bold">暂无欠账记录</div>
+              </div>
+            )}
           </div>
+        )}
         </section>
       </div>
 

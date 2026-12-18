@@ -3906,6 +3906,13 @@ export const ProductsView = ({
   const [productSearchTerm, setProductSearchTerm] = useState('');
   const [isAddProductOpen, setIsAddProductOpen] = useState(false);
   const [isStockHistoryOpen, setIsStockHistoryOpen] = useState(false);
+  const [expandedStockProductId, setExpandedStockProductId] = useState<string | null>(null);
+  // Records arrive newest first, so each product's first record carries its latest name and time.
+  const stockAdjustmentGroups = useMemo(() => {
+    const groups = new Map<string, ProductStockAdjustment[]>();
+    stockAdjustments.forEach((item) => groups.set(item.productId, [...(groups.get(item.productId) ?? []), item]));
+    return Array.from(groups, ([productId, items]) => ({ productId, productName: items[0].productName, items }));
+  }, [stockAdjustments]);
   const [pendingProductEdit, setPendingProductEdit] = useState<{
     changes: Array<{ label: string; before: string; after: string }>;
     newStock: number | undefined;
@@ -4310,23 +4317,43 @@ export const ProductsView = ({
               {stockAdjustments.length === 0 ? (
                 <InventoryEmpty icon={History} text="还没有库存修改记录" />
               ) : (
-                <ul className="divide-y divide-stone-100 overflow-y-auto">
-                  {stockAdjustments.map((item) => {
-                    const increased = item.stockAfter > item.stockBefore;
+                <div className="space-y-2 overflow-y-auto px-4 py-4">
+                  {stockAdjustmentGroups.map((group) => {
+                    const isOpen = expandedStockProductId === group.productId;
                     return (
-                      <li key={item.id} className="px-6 py-3">
-                        <div className="flex items-baseline justify-between gap-3">
-                          <p className="truncate font-semibold text-stone-900">{item.productName}</p>
-                          <p className="shrink-0 text-xs font-semibold tabular-nums text-stone-500">{formatDateTimeLabel(item.createdAt)}</p>
-                        </div>
-                        <p className="mt-1 text-sm font-semibold text-stone-700">
-                          从 {formatStock(item.stockBefore, item.spec)} 改为 <span className={increased ? 'text-forest' : 'text-danger'}>{formatStock(item.stockAfter, item.spec)}</span>
-                          <span className="ml-2 text-xs text-stone-500">（{increased ? '增加' : '减少'} {formatStock(Math.abs(item.stockAfter - item.stockBefore), item.spec)}）</span>
-                        </p>
-                      </li>
+                      <div key={group.productId} className="overflow-hidden rounded-xl border border-stone-200 bg-white">
+                        <button
+                          type="button"
+                          onClick={() => setExpandedStockProductId(isOpen ? null : group.productId)}
+                          aria-expanded={isOpen}
+                          className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-stone-50"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate font-semibold text-stone-900">{group.productName}</p>
+                            <p className="mt-0.5 text-xs font-semibold text-stone-500">修改 {group.items.length} 次 · 最近 {formatDateTimeLabel(group.items[0].createdAt)}</p>
+                          </div>
+                          <ChevronDown size={18} className={`shrink-0 text-stone-400 transition-transform ${isOpen ? 'rotate-180' : ''}`} />
+                        </button>
+                        {isOpen && (
+                          <ul className="divide-y divide-stone-100 border-t border-stone-200">
+                            {group.items.map((item) => {
+                              const increased = item.stockAfter > item.stockBefore;
+                              return (
+                                <li key={item.id} className="px-4 py-3">
+                                  <p className="text-xs font-semibold tabular-nums text-stone-500">{formatDateTimeLabel(item.createdAt)}</p>
+                                  <p className="mt-1 text-sm font-semibold text-stone-700">
+                                    从 {formatStock(item.stockBefore, item.spec)} 改为 <span className={increased ? 'text-forest' : 'text-danger'}>{formatStock(item.stockAfter, item.spec)}</span>
+                                    <span className="ml-2 text-xs text-stone-500">（{increased ? '增加' : '减少'} {formatStock(Math.abs(item.stockAfter - item.stockBefore), item.spec)}）</span>
+                                  </p>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        )}
+                      </div>
                     );
                   })}
-                </ul>
+                </div>
               )}
             </motion.div>
           </div>

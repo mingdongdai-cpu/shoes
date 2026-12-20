@@ -7,7 +7,7 @@ import { aggregateCustomerOrdersForInventory } from './customerOrderSync';
 const baseOrder: CustomerOrder = {
   id: 'o1', customerName: 'Client A', orderDate: '2026-08-14', isUnpaid: false,
   paidAmount: 0, hasDebtHistory: false, items: [], totalAmount: 0,
-  operatorUid: 'order-user', createdAt: Timestamp.fromMillis(0)
+  operatorUid: 'order-user', createdAt: Timestamp.fromMillis(0), deleteRequestedAt: null
 };
 
 test('customer orders aggregate the same product and preserve the exact amount', () => {

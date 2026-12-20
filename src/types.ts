@@ -60,6 +60,7 @@ export interface CustomerOrder {
   createdAt: Timestamp;
   settledAt?: Timestamp | null;
   inventorySyncId?: string;
+  deleteRequestedAt: Timestamp | null; // Set while an order account waits for an admin to approve deleting it
 }
 
 export interface CustomerOrderSyncLine {

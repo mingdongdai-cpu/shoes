@@ -231,7 +231,7 @@ service cloud.firestore {
     }
 
     function isValidCustomerOrderShape(data) {
-      return hasOnlyAllowedFields(['customerName', 'orderDate', 'isUnpaid', 'paidAmount', 'hasDebtHistory', 'items', 'totalAmount', 'operatorUid', 'createdAt', 'settledAt', 'inventorySyncId']) &&
+      return hasOnlyAllowedFields(['customerName', 'orderDate', 'isUnpaid', 'paidAmount', 'hasDebtHistory', 'items', 'totalAmount', 'operatorUid', 'createdAt', 'settledAt', 'inventorySyncId', 'deleteRequestedAt']) &&
              data.customerName is string && data.customerName.size() > 0 && data.customerName.size() <= 100 &&
              data.orderDate is string && data.orderDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
              (!('isUnpaid' in data) || data.isUnpaid is bool) &&
@@ -242,6 +242,7 @@ service cloud.firestore {
              data.operatorUid is string &&
              (!('settledAt' in data) || data.settledAt == null || data.settledAt is timestamp) &&
              (!('inventorySyncId' in data) || (data.inventorySyncId is string && data.inventorySyncId.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'))) &&
+             (!('deleteRequestedAt' in data) || data.deleteRequestedAt is timestamp) &&
              data.createdAt is timestamp;
     }
 
@@ -254,6 +255,7 @@ service cloud.firestore {
              (!data.isUnpaid || data.paidAmount == 0) &&
              data.settledAt == null &&
              !('inventorySyncId' in data) &&
+             !('deleteRequestedAt' in data) &&
              !exists(/databases/$(database)/documents/customerOrderSyncs/$(data.orderDate)) &&
              data.operatorUid == request.auth.uid;
     }
@@ -281,6 +283,23 @@ service cloud.firestore {
                  data.inventorySyncId == resource.data.inventorySyncId &&
                  data.diff(resource.data).affectedKeys().hasOnly(['isUnpaid', 'paidAmount', 'hasDebtHistory', 'settledAt'])
                )
+             );
+    }
+
+    // An order account asks to delete its own unsynced order, or withdraws that request.
+    // An admin rejects a request by removing it; approving it is deleting the order.
+    function isValidCustomerOrderDeleteRequestChange(data) {
+      return isValidCustomerOrderShape(data) &&
+             data.diff(resource.data).affectedKeys().hasOnly(['deleteRequestedAt']) &&
+             (
+               (
+                 isOrderUser() && resource.data.operatorUid == request.auth.uid &&
+                 (
+                   (!('deleteRequestedAt' in resource.data) && 'deleteRequestedAt' in data && !('inventorySyncId' in resource.data)) ||
+                   ('deleteRequestedAt' in resource.data && !('deleteRequestedAt' in data))
+                 )
+               ) ||
+               (isAdmin() && 'deleteRequestedAt' in resource.data && !('deleteRequestedAt' in data))
              );
     }
 
@@ -475,17 +494,27 @@ service cloud.firestore {
     }
 
     // Customer orders are created by order-entry accounts. Their creator or an
-    // admin can edit or delete them. The date and authorship remain immutable.
+    // admin can edit them; only an admin deletes them. The date and authorship remain immutable.
     match /customerOrders/{orderId} {
       allow read: if isAdmin() || isOrderUser() || isBoss();
       allow create: if isOrderUser() && isValidNewCustomerOrder(request.resource.data);
       allow update: if (
         isValidCustomerOrderBusinessUpdate(request.resource.data) &&
-        (isAdmin() || (isOrderUser() && resource.data.operatorUid == request.auth.uid))
-      ) || isValidCustomerOrderSyncUpdate(request.resource.data);
-      allow delete: if !('inventorySyncId' in resource.data) && (
-        isAdmin() || (isOrderUser() && resource.data.operatorUid == request.auth.uid)
-      );
+        (
+          isAdmin() ||
+          (
+            isOrderUser() && resource.data.operatorUid == request.auth.uid &&
+            // While deletion waits for review, the order account can only record payments on it.
+            (
+              !('deleteRequestedAt' in resource.data) ||
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isUnpaid', 'paidAmount', 'hasDebtHistory', 'settledAt'])
+            )
+          )
+        )
+      ) || isValidCustomerOrderSyncUpdate(request.resource.data) ||
+        isValidCustomerOrderDeleteRequestChange(request.resource.data);
+      // Only an admin deletes orders; an order account has to request it.
+      allow delete: if !('inventorySyncId' in resource.data) && isAdmin();
     }
 
     match /customerOrderSyncs/{syncDate} {

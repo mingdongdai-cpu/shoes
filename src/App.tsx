@@ -439,7 +439,8 @@ function mapCustomerOrderDoc(id: string, data: DocumentData): CustomerOrder {
     operatorUid: String(data.operatorUid ?? ''),
     createdAt: requireTimestamp(data.createdAt, 'customerOrders.createdAt'),
     settledAt: data.settledAt instanceof Timestamp ? data.settledAt : null,
-    inventorySyncId: typeof data.inventorySyncId === 'string' ? data.inventorySyncId : undefined
+    inventorySyncId: typeof data.inventorySyncId === 'string' ? data.inventorySyncId : undefined,
+    deleteRequestedAt: data.deleteRequestedAt instanceof Timestamp ? data.deleteRequestedAt : null
   };
 }
 
@@ -576,6 +577,7 @@ export default function App() {
   const [orderProducts, setOrderProducts] = useState<OrderProduct[]>([]);
   const [customerOrders, setCustomerOrders] = useState<CustomerOrder[]>([]);
   const [customerOrderSync, setCustomerOrderSync] = useState<CustomerOrderSync | null>(null);
+  const [deletionRequestOrders, setDeletionRequestOrders] = useState<CustomerOrder[]>([]);
   const [cargoContainers, setCargoContainers] = useState<CargoContainer[]>([]);
   const [productStockAdjustments, setProductStockAdjustments] = useState<ProductStockAdjustment[]>([]);
   const [orderCashCounts, setOrderCashCounts] = useState<OrderCashCount[]>([]);
@@ -1111,6 +1113,7 @@ export default function App() {
     setDebts([]);
     setCustomerOrders([]);
     setCustomerOrderSync(null);
+    setDeletionRequestOrders([]);
     setCargoContainers([]);
 
     if (user.role === 'order') {
@@ -1183,6 +1186,12 @@ export default function App() {
       ));
     } else if (currentView === 'customer-orders' && user.role === 'admin') {
       listenCustomerOrders(query(collection(db, 'customerOrders'), where('orderDate', '==', customerOrdersDate)));
+      // Deletion requests from every date, oldest first, for the review list.
+      unsubscribers.push(onSnapshot(query(collection(db, 'customerOrders'), where('deleteRequestedAt', '!=', null)), (snapshot) => {
+        setDeletionRequestOrders(snapshot.docs
+          .map((itemDoc) => mapCustomerOrderDoc(itemDoc.id, itemDoc.data()))
+          .sort((left, right) => (left.deleteRequestedAt?.toMillis() ?? 0) - (right.deleteRequestedAt?.toMillis() ?? 0)));
+      }, (error) => handleFirestoreError(error, OperationType.GET, 'customerOrders')));
       unsubscribers.push(onSnapshot(doc(db, 'customerOrderSyncs', customerOrdersDate), (snapshot) => {
         setCustomerOrderSync(snapshot.exists() ? mapCustomerOrderSyncDoc(snapshot.id, snapshot.data()) : null);
       }, (error) => handleFirestoreError(error, OperationType.GET, `customerOrderSyncs/${customerOrdersDate}`)));
@@ -1754,6 +1763,10 @@ export default function App() {
       const inventoryDetailsChanged = existingOrder.customerName !== normalizedCustomerName ||
         existingOrder.totalAmount !== totalAmount ||
         JSON.stringify(existingOrder.items) !== JSON.stringify(items);
+      if (user.role === 'order' && existingOrder.deleteRequestedAt && inventoryDetailsChanged) {
+        showToast(orderMessage('Suppression en attente : annulez la demande avant de modifier', '该订单正在等待删除审核，请先撤回申请再修改', 'Deletion is awaiting review. Withdraw the request before editing.'), 'error');
+        return false;
+      }
       if (existingOrder.inventorySyncId && inventoryDetailsChanged) {
         showToast(user.role === 'order' ? orderMessage('La synchronisation doit être annulée par l’administrateur avant modification', '该订单已同步出库，请联系管理员先撤销同步', 'An administrator must undo inventory sync before this order can be edited') : '该订单已同步出库，请先撤销当天同步', 'error');
         return false;
@@ -1793,34 +1806,78 @@ export default function App() {
     }
   };
 
+  // Only an admin deletes an order: directly, or by approving an order account's request.
   const deleteCustomerOrder = async (orderId: string) => {
-    if (user?.role !== 'admin' && user?.role !== 'order') {
+    if (user?.role !== 'admin') {
       showToast('权限不足', 'error');
       return false;
     }
-    const currentUid = auth.currentUser?.uid;
-    if (!currentUid) {
-      showToast(user.role === 'order' ? orderMessage('Session expirée, veuillez vous reconnecter', '登录已失效，请重新登录', 'Session expired. Please log in again.') : '登录已失效，请重新登录', 'error');
+    if (!auth.currentUser?.uid) {
+      showToast('登录已失效，请重新登录', 'error');
       return false;
     }
 
-    const existingOrder = customerOrders.find((order) => order.id === orderId);
-    if (user.role === 'order' && existingOrder?.operatorUid !== currentUid) {
-      showToast(orderMessage('Vous ne pouvez supprimer que vos commandes', '只能删除自己录入的订单', 'You can only delete your own orders'), 'error');
-      return false;
-    }
+    const existingOrder = customerOrders.find((order) => order.id === orderId) ??
+      deletionRequestOrders.find((order) => order.id === orderId);
     if (existingOrder?.inventorySyncId) {
-      showToast(user.role === 'order' ? orderMessage('La synchronisation doit être annulée par l’administrateur avant suppression', '该订单已同步出库，请联系管理员先撤销同步', 'An administrator must undo inventory sync before this order can be deleted') : '该订单已同步出库，请先撤销当天同步', 'error');
+      showToast('该订单已同步出库，请先撤销当天同步', 'error');
       return false;
     }
 
     try {
       await deleteDoc(doc(db, 'customerOrders', orderId));
-      showToast(user.role === 'order' ? orderMessage('Commande supprimée', '订单已删除', 'Order deleted') : '订单已删除');
+      showToast('订单已删除');
       return true;
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `customerOrders/${orderId}`);
-      showToast(user.role === 'order' ? orderMessage('Échec de la suppression', '订单删除失败', 'Could not delete the order') : '订单删除失败', 'error');
+      showToast(actionErrorMessage(error, '订单删除失败'), 'error');
+      return false;
+    }
+  };
+
+  const requestCustomerOrderDeletion = async (orderId: string) => {
+    const currentUid = auth.currentUser?.uid;
+    if (user?.role !== 'order' || !currentUid) {
+      showToast(orderMessage('Session expirée, veuillez vous reconnecter', '登录已失效，请重新登录', 'Session expired. Please log in again.'), 'error');
+      return false;
+    }
+    const existingOrder = customerOrders.find((order) => order.id === orderId);
+    if (existingOrder?.operatorUid !== currentUid) {
+      showToast(orderMessage('Vous ne pouvez supprimer que vos commandes', '只能删除自己录入的订单', 'You can only delete your own orders'), 'error');
+      return false;
+    }
+    if (existingOrder.inventorySyncId) {
+      showToast(orderMessage('La synchronisation doit être annulée par l’administrateur avant suppression', '该订单已同步出库，请联系管理员先撤销同步', 'An administrator must undo inventory sync before this order can be deleted'), 'error');
+      return false;
+    }
+    try {
+      await updateDoc(doc(db, 'customerOrders', orderId), { deleteRequestedAt: Timestamp.now() });
+      showToast(orderMessage('Demande envoyée, en attente de validation', '已提交删除申请，等待管理员审核', 'Request sent, awaiting admin review'));
+      return true;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `customerOrders/${orderId}`);
+      showToast(orderMessage('Échec de l’envoi de la demande', '删除申请提交失败', 'Could not send the request'), 'error');
+      return false;
+    }
+  };
+
+  // The order account withdraws its own request, or an admin rejects it; either way the order stays.
+  const clearCustomerOrderDeletionRequest = async (orderId: string) => {
+    if ((user?.role !== 'order' && user?.role !== 'admin') || !auth.currentUser?.uid) {
+      showToast('权限不足', 'error');
+      return false;
+    }
+    try {
+      await updateDoc(doc(db, 'customerOrders', orderId), { deleteRequestedAt: deleteField() });
+      showToast(user.role === 'order'
+        ? orderMessage('Demande annulée', '已撤回删除申请', 'Request withdrawn')
+        : '已驳回删除申请');
+      return true;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `customerOrders/${orderId}`);
+      showToast(user.role === 'order'
+        ? orderMessage('Échec de l’opération', '操作失败', 'Could not complete the action')
+        : actionErrorMessage(error, '驳回失败'), 'error');
       return false;
     }
   };
@@ -3491,7 +3548,8 @@ export default function App() {
                   showToast={showToast}
                   createCustomerOrder={createCustomerOrder}
                   updateCustomerOrder={updateCustomerOrder}
-                  deleteCustomerOrder={deleteCustomerOrder}
+                  requestCustomerOrderDeletion={requestCustomerOrderDeletion}
+                  withdrawCustomerOrderDeletion={clearCustomerOrderDeletionRequest}
                   getToday={getLocalToday}
                   language={orderLanguage}
                   onOrdersDateChange={setCustomerOrdersDate}
@@ -3528,6 +3586,8 @@ export default function App() {
                 formatCurrency={formatCurrency}
                 updateCustomerOrder={updateCustomerOrder}
                 deleteCustomerOrder={deleteCustomerOrder}
+                deletionRequestOrders={deletionRequestOrders}
+                rejectDeletionRequest={clearCustomerOrderDeletionRequest}
                 onSelectedDateChange={setCustomerOrdersDate}
                 selectedDate={customerOrdersDate}
                 inventorySync={customerOrderSync}

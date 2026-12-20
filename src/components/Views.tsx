@@ -1863,7 +1863,8 @@ interface OrderEntryViewProps {
     items: CustomerOrderItem[];
   }) => Promise<boolean>;
   updateCustomerOrder: (orderId: string, customerName: string, items: CustomerOrderItem[], isUnpaid: boolean, paidAmount: number) => Promise<boolean>;
-  deleteCustomerOrder: (orderId: string) => Promise<boolean>;
+  requestCustomerOrderDeletion: (orderId: string) => Promise<boolean>;
+  withdrawCustomerOrderDeletion: (orderId: string) => Promise<boolean>;
   getToday: () => string;
   language?: OrderLanguage;
   onOrdersDateChange?: (value: string) => void;
@@ -1877,7 +1878,8 @@ export const OrderEntryView = ({
   showToast,
   createCustomerOrder,
   updateCustomerOrder,
-  deleteCustomerOrder,
+  requestCustomerOrderDeletion,
+  withdrawCustomerOrderDeletion,
   getToday,
   language = 'zh',
   onOrdersDateChange
@@ -2590,7 +2592,9 @@ export const OrderEntryView = ({
             products={products}
             formatCurrency={formatCurrency}
             updateCustomerOrder={updateCustomerOrder}
-            deleteCustomerOrder={deleteCustomerOrder}
+            deleteCustomerOrder={requestCustomerOrderDeletion}
+            deletionMode="request"
+            withdrawDeletionRequest={withdrawCustomerOrderDeletion}
             language={language}
             embedded
             onSelectedDateChange={onOrdersDateChange}

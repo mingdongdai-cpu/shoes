@@ -102,20 +102,24 @@ export interface CustomerOrdersPanelProps {
   products: OrderProduct[];
   formatCurrency: (value: number) => string;
   updateCustomerOrder: (orderId: string, customerName: string, items: CustomerOrderItem[], isUnpaid: boolean, paidAmount: number) => Promise<boolean>;
+  // 'direct' deletes at once (admin); 'request' only asks an admin to delete (order account).
   deleteCustomerOrder: (orderId: string) => Promise<boolean>;
+  deletionMode?: 'direct' | 'request';
+  withdrawDeletionRequest?: (orderId: string) => Promise<boolean>;
   language?: OrderLanguage;
   embedded?: boolean;
   searchTerm?: string;
   onSelectedDateChange?: (value: string) => void;
 }
 
-export function CustomerOrdersPanel({ orders, products, formatCurrency, updateCustomerOrder, deleteCustomerOrder, language = 'zh', embedded = false, searchTerm = '', onSelectedDateChange }: CustomerOrdersPanelProps) {
+export function CustomerOrdersPanel({ orders, products, formatCurrency, updateCustomerOrder, deleteCustomerOrder, deletionMode = 'direct', withdrawDeletionRequest, language = 'zh', embedded = false, searchTerm = '', onSelectedDateChange }: CustomerOrdersPanelProps) {
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
   const [editor, setEditor] = useState<CustomerOrderEditorState | null>(null);
   const [editorError, setEditorError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [orderPendingDeletion, setOrderPendingDeletion] = useState<CustomerOrder | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [withdrawingOrderId, setWithdrawingOrderId] = useState<string | null>(null);
   const [today, setToday] = useState(() => getLocalToday());
   const [selectedDate, setSelectedDate] = useState(() => getLocalToday());
   const copy = {
@@ -128,7 +132,10 @@ export function CustomerOrdersPanel({ orders, products, formatCurrency, updateCu
         underpaid: 'Manque', overpaid: 'Trop-perçu',
         todayTotal: 'Total du jour', selectedDateTotal: 'Total de la date', dateFilter: 'Filtrer par date', deleteOrder: 'Supprimer la commande', deleteTitle: 'Supprimer cette commande ?',
         deleteBody: 'Cette action est définitive. La commande ne pourra pas être récupérée.', confirmDelete: 'Supprimer', deleting: 'Suppression...',
-        customerError: 'Saisissez un nom de client valide.', lineError: 'Ajoutez au moins un produit.', productError: 'Sélectionnez un produit pour chaque ligne.', paymentError: 'Saisissez un montant payé valide.', boxesError: 'Saisissez un nombre entier de cartons supérieur à 0.', synced: 'Synchronisée', carton: 'carton', debtManaged: 'Géré dans les dettes', debtNotice: 'Le montant déjà payé est géré par les encaissements dans la gestion des dettes.'
+        customerError: 'Saisissez un nom de client valide.', lineError: 'Ajoutez au moins un produit.', productError: 'Sélectionnez un produit pour chaque ligne.', paymentError: 'Saisissez un montant payé valide.', boxesError: 'Saisissez un nombre entier de cartons supérieur à 0.', synced: 'Synchronisée', carton: 'carton', debtManaged: 'Géré dans les dettes', debtNotice: 'Le montant déjà payé est géré par les encaissements dans la gestion des dettes.',
+        deletePending: 'Suppression en attente', requestDelete: 'Demander la suppression', requestTitle: 'Demander la suppression de cette commande ?',
+        requestBody: 'La commande sera supprimée après validation par l’administrateur. Vous pouvez annuler la demande d’ici là.', confirmRequest: 'Envoyer la demande', requesting: 'Envoi...',
+        withdraw: 'Annuler la demande', withdrawing: 'Annulation...'
       },
     zh: {
         title: '客户订单', subtitle: '订单实时同步显示', emptyTitle: '该日期暂无客户订单', emptyBody: '请选择其他日期查看历史订单。',
@@ -138,14 +145,20 @@ export function CustomerOrdersPanel({ orders, products, formatCurrency, updateCu
         underpaid: '少收', overpaid: '多收',
         todayTotal: '今日总额', selectedDateTotal: '所选日期总额', dateFilter: '按日期筛选', deleteOrder: '删除订单', deleteTitle: '确认删除这张订单？',
         deleteBody: '删除后无法恢复，请确认这张订单确实录入有误。', confirmDelete: '确认删除', deleting: '删除中...',
-        lineError: '订单至少需要一个商品。', productError: '请为每一行选择商品。', paymentError: '请输入有效的已付款金额。', boxesError: '箱数必须是大于 0 的整数。', synced: '已同步出库', carton: '箱', debtManaged: '请在欠款管理收款', debtNotice: '累计已付款由欠款管理中的逐笔收款记录维护，不能在订单编辑中直接修改。'
+        lineError: '订单至少需要一个商品。', productError: '请为每一行选择商品。', paymentError: '请输入有效的已付款金额。', boxesError: '箱数必须是大于 0 的整数。', synced: '已同步出库', carton: '箱', debtManaged: '请在欠款管理收款', debtNotice: '累计已付款由欠款管理中的逐笔收款记录维护，不能在订单编辑中直接修改。',
+        deletePending: '待审核删除', requestDelete: '申请删除', requestTitle: '申请删除这张订单？',
+        requestBody: '提交后要等管理员审核通过才会删除，审核前可以撤回申请。', confirmRequest: '提交申请', requesting: '提交中...',
+        withdraw: '撤回申请', withdrawing: '撤回中...'
       },
     en: {
         title: 'Customer orders', subtitle: 'Updated in real time', emptyTitle: 'No orders for this date', emptyBody: 'Choose another date to view previous orders.',
         products: 'products', boxes: 'cartons', edit: 'Edit', editTitle: 'Edit order', customer: 'Customer', date: 'Date', product: 'Product', addLine: 'Add product',
         remove: 'Remove', cancel: 'Cancel', save: 'Save changes', saving: 'Saving...', unpaid: 'Unpaid', unpaidOrder: 'Unpaid order', paidAmount: 'Amount paid', paidHint: 'Leave blank for full payment',
         underpaid: 'Short by', overpaid: 'Overpaid by', todayTotal: "Today's total", selectedDateTotal: 'Total for date', dateFilter: 'Filter by date', deleteOrder: 'Delete order', deleteTitle: 'Delete this order?',
-        deleteBody: 'This action cannot be undone.', confirmDelete: 'Delete', deleting: 'Deleting...', customerError: 'Enter a valid customer name.', lineError: 'Add at least one product.', productError: 'Select a product for every line.', paymentError: 'Enter a valid amount paid.', boxesError: 'Enter a whole number of cartons greater than 0.', synced: 'Synced', carton: 'carton', debtManaged: 'Managed in debts', debtNotice: 'Payments are recorded in debt management and cannot be changed directly here.'
+        deleteBody: 'This action cannot be undone.', confirmDelete: 'Delete', deleting: 'Deleting...', customerError: 'Enter a valid customer name.', lineError: 'Add at least one product.', productError: 'Select a product for every line.', paymentError: 'Enter a valid amount paid.', boxesError: 'Enter a whole number of cartons greater than 0.', synced: 'Synced', carton: 'carton', debtManaged: 'Managed in debts', debtNotice: 'Payments are recorded in debt management and cannot be changed directly here.',
+        deletePending: 'Deletion pending', requestDelete: 'Request deletion', requestTitle: 'Request deletion of this order?',
+        requestBody: 'An admin has to approve before the order is deleted. You can withdraw the request until then.', confirmRequest: 'Send request', requesting: 'Sending...',
+        withdraw: 'Withdraw request', withdrawing: 'Withdrawing...'
       },
   }[language];
 
@@ -245,6 +258,18 @@ export function CustomerOrdersPanel({ orders, products, formatCurrency, updateCu
     }
   };
 
+  const isRequestMode = deletionMode === 'request';
+
+  const withdrawRequest = async (orderId: string) => {
+    if (!withdrawDeletionRequest) return;
+    setWithdrawingOrderId(orderId);
+    try {
+      await withdrawDeletionRequest(orderId);
+    } finally {
+      setWithdrawingOrderId(null);
+    }
+  };
+
   const confirmDeleteOrder = async () => {
     if (!orderPendingDeletion) return;
     setIsDeleting(true);
@@ -308,6 +333,9 @@ export function CustomerOrdersPanel({ orders, products, formatCurrency, updateCu
               const paymentDifference = Math.abs(getCustomerOrderBalance(order));
               const needsAttention = paymentStatus === 'unpaid' || paymentStatus === 'underpaid';
               const inventoryLocked = Boolean(order.inventorySyncId);
+              const deletePending = Boolean(order.deleteRequestedAt);
+              // While its deletion waits for review, the order account cannot edit or re-request it.
+              const actionsLocked = inventoryLocked || (isRequestMode && deletePending);
               return (
                 <article key={order.id} className={needsAttention ? 'bg-danger/10' : 'bg-white'}>
                   <div className="flex items-center gap-2 px-3 py-3.5 sm:px-4">
@@ -325,12 +353,18 @@ export function CustomerOrdersPanel({ orders, products, formatCurrency, updateCu
                             {paymentStatus === 'underpaid' && <span className="rounded-full bg-danger/10 px-2.5 py-0.5 text-[11px] font-bold text-danger">{copy.underpaid} {formatCurrency(paymentDifference)}</span>}
                             {paymentStatus === 'overpaid' && <span className="rounded-full bg-forest/10 px-2.5 py-0.5 text-[11px] font-bold text-forest">{copy.overpaid} {formatCurrency(paymentDifference)}</span>}
                             {inventoryLocked && <span className="flex items-center gap-1 rounded-full bg-brass/10 px-2.5 py-0.5 text-[11px] font-bold text-brass"><LockKeyhole size={11} />{copy.synced}</span>}
+                            {deletePending && <span className="flex items-center gap-1 rounded-full bg-danger/10 px-2.5 py-0.5 text-[11px] font-bold text-danger"><Trash2 size={11} />{copy.deletePending}</span>}
                           </span>
                         </span>
                       </div>
                     </button>
-                    {!inventoryLocked && <button type="button" onClick={() => openEditor(order)} className="shrink-0 rounded-lg p-2 text-oxblood hover:bg-danger/10" title={copy.edit} aria-label={`${copy.edit} ${order.customerName}`}><Pencil size={16} /></button>}
-                    {!inventoryLocked && <button type="button" onClick={() => setOrderPendingDeletion(order)} className="shrink-0 rounded-lg p-2 text-danger hover:bg-danger/10" title={copy.deleteOrder} aria-label={`${copy.deleteOrder} ${order.customerName}`}><Trash2 size={16} /></button>}
+                    {!actionsLocked && <button type="button" onClick={() => openEditor(order)} className="shrink-0 rounded-lg p-2 text-oxblood hover:bg-danger/10" title={copy.edit} aria-label={`${copy.edit} ${order.customerName}`}><Pencil size={16} /></button>}
+                    {!actionsLocked && <button type="button" onClick={() => setOrderPendingDeletion(order)} className="shrink-0 rounded-lg p-2 text-danger hover:bg-danger/10" title={isRequestMode ? copy.requestDelete : copy.deleteOrder} aria-label={`${isRequestMode ? copy.requestDelete : copy.deleteOrder} ${order.customerName}`}><Trash2 size={16} /></button>}
+                    {isRequestMode && deletePending && (
+                      <button type="button" onClick={() => withdrawRequest(order.id)} disabled={withdrawingOrderId === order.id} className="flex shrink-0 items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs font-bold text-stone-600 hover:bg-stone-50 disabled:opacity-60">
+                        <RotateCcw size={14} />{withdrawingOrderId === order.id ? copy.withdrawing : copy.withdraw}
+                      </button>
+                    )}
                   </div>
 
                   {expanded && (
@@ -455,8 +489,8 @@ export function CustomerOrdersPanel({ orders, products, formatCurrency, updateCu
             <div className="flex items-start gap-4">
               <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-danger/10 text-danger"><Trash2 size={20} /></span>
               <div>
-                <h2 id="customer-order-delete-title" className="text-xl font-bold text-stone-900">{copy.deleteTitle}</h2>
-                <p className="mt-2 text-sm font-semibold leading-6 text-stone-500">{copy.deleteBody}</p>
+                <h2 id="customer-order-delete-title" className="text-xl font-bold text-stone-900">{isRequestMode ? copy.requestTitle : copy.deleteTitle}</h2>
+                <p className="mt-2 text-sm font-semibold leading-6 text-stone-500">{isRequestMode ? copy.requestBody : copy.deleteBody}</p>
               </div>
             </div>
             <div className="mt-5 rounded-xl border border-stone-200 bg-stone-50 px-4 py-3">
@@ -468,7 +502,7 @@ export function CustomerOrdersPanel({ orders, products, formatCurrency, updateCu
             </div>
             <div className="mt-6 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
               <button type="button" onClick={() => setOrderPendingDeletion(null)} disabled={isDeleting} className="rounded-lg border border-stone-200 bg-white px-5 py-3 font-bold text-stone-600 hover:bg-stone-50 disabled:opacity-60">{copy.cancel}</button>
-              <button type="button" onClick={confirmDeleteOrder} disabled={isDeleting} className="flex items-center justify-center gap-2 rounded-lg bg-danger px-5 py-3 font-bold text-white hover:bg-danger/85 disabled:opacity-60"><Trash2 size={17} />{isDeleting ? copy.deleting : copy.confirmDelete}</button>
+              <button type="button" onClick={confirmDeleteOrder} disabled={isDeleting} className="flex items-center justify-center gap-2 rounded-lg bg-danger px-5 py-3 font-bold text-white hover:bg-danger/85 disabled:opacity-60"><Trash2 size={17} />{isRequestMode ? (isDeleting ? copy.requesting : copy.confirmRequest) : (isDeleting ? copy.deleting : copy.confirmDelete)}</button>
             </div>
           </div>
         </div>
@@ -483,6 +517,8 @@ interface CustomerOrdersViewProps {
   formatCurrency: (value: number) => string;
   updateCustomerOrder: (orderId: string, customerName: string, items: CustomerOrderItem[], isUnpaid: boolean, paidAmount: number) => Promise<boolean>;
   deleteCustomerOrder: (orderId: string) => Promise<boolean>;
+  deletionRequestOrders: CustomerOrder[];
+  rejectDeletionRequest: (orderId: string) => Promise<boolean>;
   onSelectedDateChange?: (value: string) => void;
   selectedDate: string;
   inventorySync: CustomerOrderSync | null;
@@ -490,8 +526,21 @@ interface CustomerOrdersViewProps {
   undoInventorySync: (orderDate: string) => Promise<boolean>;
 }
 
-export function CustomerOrdersView({ orders, products, formatCurrency, updateCustomerOrder, deleteCustomerOrder, onSelectedDateChange, selectedDate, inventorySync, syncOrdersToInventory, undoInventorySync }: CustomerOrdersViewProps) {
+export function CustomerOrdersView({ orders, products, formatCurrency, updateCustomerOrder, deleteCustomerOrder, deletionRequestOrders, rejectDeletionRequest, onSelectedDateChange, selectedDate, inventorySync, syncOrdersToInventory, undoInventorySync }: CustomerOrdersViewProps) {
   const [searchTerm, setSearchTerm] = useState('');
+  const [isReviewOpen, setIsReviewOpen] = useState(false);
+  const [confirmingApprovalId, setConfirmingApprovalId] = useState<string | null>(null);
+  const [reviewingOrderId, setReviewingOrderId] = useState<string | null>(null);
+
+  const reviewDeletion = async (orderId: string, approve: boolean) => {
+    setReviewingOrderId(orderId);
+    try {
+      const done = approve ? await deleteCustomerOrder(orderId) : await rejectDeletionRequest(orderId);
+      if (done) setConfirmingApprovalId(null);
+    } finally {
+      setReviewingOrderId(null);
+    }
+  };
   const [confirmingSyncAction, setConfirmingSyncAction] = useState(false);
   const [isApplyingSyncAction, setIsApplyingSyncAction] = useState(false);
 
@@ -516,6 +565,11 @@ export function CustomerOrdersView({ orders, products, formatCurrency, updateCus
           <p className="mt-2 text-sm text-stone-500">查看并编辑 order 账户提交的客户订货记录。</p>
         </div>
         <div className="flex w-full flex-col gap-3 sm:w-auto sm:flex-row">
+          <button type="button" onClick={() => { setConfirmingApprovalId(null); setIsReviewOpen(true); }} className="flex items-center justify-center gap-2 rounded-lg border border-stone-200 bg-white px-5 py-2.5 text-sm font-bold text-stone-700 transition-colors hover:bg-stone-50">
+            <Trash2 size={17} className="text-danger" />
+            删除审核
+            {deletionRequestOrders.length > 0 && <span className="rounded-full bg-danger px-2 py-0.5 text-xs font-bold tabular-nums text-white">{deletionRequestOrders.length}</span>}
+          </button>
           <button type="button" onClick={() => setConfirmingSyncAction(true)} disabled={!inventorySync && orders.length === 0} className={`flex items-center justify-center gap-2 rounded-lg px-5 py-2.5 text-sm font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${inventorySync ? 'border border-brass/25 bg-brass/10 text-brass hover:bg-brass/10' : 'bg-oxblood text-white hover:bg-[#68272e]'}`}>
             {inventorySync ? <RotateCcw size={17} /> : <RefreshCw size={17} />}
             {inventorySync ? '撤销同步' : '同步'}
@@ -528,6 +582,65 @@ export function CustomerOrdersView({ orders, products, formatCurrency, updateCus
       </header>
 
       <CustomerOrdersPanel orders={orders} products={products} formatCurrency={formatCurrency} updateCustomerOrder={updateCustomerOrder} deleteCustomerOrder={deleteCustomerOrder} language="zh" searchTerm={searchTerm} onSelectedDateChange={onSelectedDateChange} />
+
+      {isReviewOpen && (
+        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/45 p-4" onMouseDown={() => setIsReviewOpen(false)}>
+          <div role="dialog" aria-modal="true" aria-labelledby="customer-order-review-title" onMouseDown={(event) => event.stopPropagation()} className="flex max-h-[85vh] w-full max-w-lg flex-col rounded-xl bg-[#fffefa] shadow-2xl">
+            <div className="flex items-start justify-between gap-4 border-b border-stone-200 px-6 py-5">
+              <div>
+                <h2 id="customer-order-review-title" className="display-title text-2xl">删除审核</h2>
+                <p className="mt-1 text-xs font-semibold text-stone-500">order 账户申请删除的订单。通过后订单会被删除，驳回后订单恢复正常。</p>
+              </div>
+              <button type="button" onClick={() => setIsReviewOpen(false)} aria-label="关闭删除审核" className="rounded-lg p-2 text-stone-400 hover:bg-stone-100 hover:text-stone-700"><X size={18} /></button>
+            </div>
+            {deletionRequestOrders.length === 0 ? (
+              <div className="flex flex-col items-center gap-2 px-6 py-14 text-stone-400">
+                <CheckCircle2 size={30} className="text-stone-300" />
+                <p className="text-sm font-bold">暂无待审核的删除申请</p>
+              </div>
+            ) : (
+              <div className="custom-scrollbar space-y-3 overflow-y-auto px-5 py-5">
+                {deletionRequestOrders.map((order) => {
+                  const isBusy = reviewingOrderId === order.id;
+                  const isConfirming = confirmingApprovalId === order.id;
+                  const inventoryLocked = Boolean(order.inventorySyncId);
+                  return (
+                    <article key={order.id} className="rounded-xl border border-stone-200 bg-white p-4">
+                      <div className="flex items-baseline justify-between gap-3">
+                        <strong className="truncate text-base text-stone-900">{order.customerName}</strong>
+                        <strong className="customer-order-money shrink-0 text-base font-semibold tabular-nums text-oxblood">{formatCurrency(order.totalAmount)}</strong>
+                      </div>
+                      <p className="mt-1 text-xs font-semibold text-stone-500">
+                        订单日期 {order.orderDate}
+                        {order.deleteRequestedAt && ` · 申请于 ${order.deleteRequestedAt.toDate().toLocaleString('zh-CN', { hour12: false })}`}
+                      </p>
+                      <ul className="mt-3 space-y-1 rounded-lg bg-stone-50 px-3 py-2 text-xs font-semibold text-stone-600">
+                        {order.items.map((item, index) => (
+                          <li key={`${item.productId}-${index}`} className="flex justify-between gap-3">
+                            <span className="truncate">{item.productName} × {item.boxes} 箱</span>
+                            <span className="shrink-0 tabular-nums">{formatCurrency(item.subtotal)}</span>
+                          </li>
+                        ))}
+                      </ul>
+                      {inventoryLocked && (
+                        <p className="mt-3 flex items-center gap-1.5 text-xs font-bold text-brass"><LockKeyhole size={13} />这张订单已同步出库，要先撤销 {order.orderDate} 的同步才能通过。</p>
+                      )}
+                      <div className="mt-4 flex justify-end gap-2">
+                        <button type="button" onClick={() => reviewDeletion(order.id, false)} disabled={isBusy} className="rounded-lg border border-stone-200 bg-white px-4 py-2 text-sm font-bold text-stone-600 hover:bg-stone-50 disabled:opacity-60">驳回</button>
+                        {isConfirming ? (
+                          <button type="button" onClick={() => reviewDeletion(order.id, true)} disabled={isBusy} className="flex items-center gap-1.5 rounded-lg bg-danger px-4 py-2 text-sm font-bold text-white hover:bg-danger/85 disabled:opacity-60"><Trash2 size={15} />{isBusy ? '删除中...' : '确认删除，无法恢复'}</button>
+                        ) : (
+                          <button type="button" onClick={() => setConfirmingApprovalId(order.id)} disabled={isBusy || inventoryLocked} className="flex items-center gap-1.5 rounded-lg bg-oxblood px-4 py-2 text-sm font-bold text-white hover:bg-[#68272e] disabled:cursor-not-allowed disabled:opacity-45"><CheckCircle2 size={15} />通过</button>
+                        )}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {confirmingSyncAction && (
         <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/45 p-4">

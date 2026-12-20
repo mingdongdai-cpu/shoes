@@ -15,7 +15,8 @@ export function DebtPaymentHistory({
   language,
   editable,
   onEdit,
-  onDelete
+  onDelete,
+  onRecordedTotalChange
 }: {
   target: DebtPaymentTarget;
   formatCurrency: (value: number) => string;
@@ -23,6 +24,7 @@ export function DebtPaymentHistory({
   editable: boolean;
   onEdit: (payment: DebtPayment) => void;
   onDelete: (payment: DebtPayment) => Promise<boolean>;
+  onRecordedTotalChange?: (total: number) => void;
 }) {
   const [payments, setPayments] = useState<DebtPayment[]>([]);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -39,9 +41,11 @@ export function DebtPaymentHistory({
       where('debtKey', '==', getDebtPaymentKey(target.debtSource, target.debtId))
     );
     return onSnapshot(paymentQuery, (snapshot) => {
-      setPayments(snapshot.docs
+      const nextPayments = snapshot.docs
         .map((itemDoc) => mapDebtPaymentDoc(itemDoc.id, itemDoc.data()))
-        .sort((left, right) => right.paymentDate.localeCompare(left.paymentDate) || right.createdAt.toMillis() - left.createdAt.toMillis()));
+        .sort((left, right) => right.paymentDate.localeCompare(left.paymentDate) || right.createdAt.toMillis() - left.createdAt.toMillis());
+      setPayments(nextPayments);
+      onRecordedTotalChange?.(nextPayments.reduce((total, payment) => total + payment.amount, 0));
     });
   }, [target.debtId, target.debtSource]);
 

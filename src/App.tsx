@@ -3095,6 +3095,55 @@ export default function App() {
     }
   };
 
+  // Corrects the paid total by hand. The write only goes through if nobody changed the paid total
+  // since the editor opened, so a payment saved meanwhile is never overwritten.
+  const updateDebtPaidAmount = async (target: DebtPaymentTarget, expectedPaidAmount: number, nextPaidAmount: number) => {
+    if (user?.role !== 'admin') {
+      showToast('权限不足', 'error');
+      return false;
+    }
+    if (!Number.isInteger(nextPaidAmount) || nextPaidAmount < 0) {
+      showToast('请输入正确的累计已还金额', 'error');
+      return false;
+    }
+    try {
+      const parentRef = target.debtSource === 'manual'
+        ? doc(db, 'debts', target.debtId)
+        : doc(db, 'customerOrders', target.debtId);
+      await runTransaction(db, async (trx) => {
+        const parentSnapshot = await trx.get(parentRef);
+        if (!parentSnapshot.exists()) throw new Error('欠款记录不存在');
+        const parentData = parentSnapshot.data();
+        const totalAmount = target.debtSource === 'manual' ? parentData.amount : parentData.totalAmount;
+        const currentPaidAmount = parentData.paidAmount;
+        if (!Number.isInteger(totalAmount) || !Number.isInteger(currentPaidAmount)) throw new Error('欠款数据异常');
+        if (currentPaidAmount !== expectedPaidAmount) throw new Error('累计已还刚被更新，请关闭后重新打开再改');
+        if (nextPaidAmount > totalAmount) throw new Error('累计已还不能超过原欠款');
+        const settledAt = resolveSettlementValue(
+          parentData.settledAt instanceof Timestamp ? parentData.settledAt : null,
+          currentPaidAmount >= totalAmount,
+          nextPaidAmount >= totalAmount,
+          Timestamp.now()
+        );
+        if (target.debtSource === 'manual') {
+          trx.update(parentRef, { paidAmount: nextPaidAmount, settledAt });
+        } else {
+          trx.update(parentRef, {
+            paidAmount: nextPaidAmount,
+            isUnpaid: nextPaidAmount === 0,
+            hasDebtHistory: true,
+            settledAt
+          });
+        }
+      });
+      return true;
+    } catch (error) {
+      showToast(actionErrorMessage(error, '累计已还保存失败'), 'error');
+      handleFirestoreError(error, OperationType.UPDATE, target.debtSource === 'manual' ? `debts/${target.debtId}` : `customerOrders/${target.debtId}`);
+      return false;
+    }
+  };
+
   const saveDebtPayment = async (
     target: DebtPaymentTarget,
     amount: number,
@@ -3553,6 +3602,7 @@ export default function App() {
                 customerOrders={customerOrders}
                 addDebt={addDebt}
                 updateDebt={updateDebt}
+                updateDebtPaidAmount={updateDebtPaidAmount}
                 saveDebtPayment={saveDebtPayment}
                 deleteDebtPayment={deleteDebtPayment}
                 updateCustomerOrder={updateCustomerOrder}

@@ -4987,6 +4987,7 @@ export const DebtsView = ({
   customerOrders,
   addDebt,
   updateDebt,
+  updateDebtPaidAmount,
   saveDebtPayment,
   deleteDebtPayment,
   updateCustomerOrder,
@@ -5003,6 +5004,7 @@ export const DebtsView = ({
     paidAmount: number,
     date: string
   ) => Promise<boolean>;
+  updateDebtPaidAmount: (target: DebtPaymentTarget, expectedPaidAmount: number, nextPaidAmount: number) => Promise<boolean>;
   saveDebtPayment: (target: DebtPaymentTarget, amount: number, isDiscount: boolean, paymentDate: string, paymentId?: string) => Promise<boolean>;
   deleteDebtPayment: (target: DebtPaymentTarget, payment: DebtPayment) => Promise<boolean>;
   updateCustomerOrder: (orderId: string, customerName: string, items: CustomerOrderItem[], isUnpaid: boolean, paidAmount: number) => Promise<boolean>;
@@ -5013,10 +5015,14 @@ export const DebtsView = ({
   const [amount, setAmount] = useState('');
   const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [editingDebt, setEditingDebt] = useState<AdminDebtRow | null>(null);
+  const [editingDebtKey, setEditingDebtKey] = useState<string | null>(null);
   const [editCustomerName, setEditCustomerName] = useState('');
   const [editAmount, setEditAmount] = useState('');
   const [editDate, setEditDate] = useState('');
+  const [editPaidAmount, setEditPaidAmount] = useState('');
+  const [editError, setEditError] = useState('');
+  // Total of the payment records of the debt being edited; null until they have loaded.
+  const [recordedPaymentTotal, setRecordedPaymentTotal] = useState<number | null>(null);
   const [isEditing, setIsEditing] = useState(false);
   const [paymentTarget, setPaymentTarget] = useState<DebtPaymentTarget | null>(null);
   const [editingPayment, setEditingPayment] = useState<DebtPayment | null>(null);
@@ -5053,6 +5059,12 @@ export const DebtsView = ({
       order
     }))
   ], [customerOrders, debts]);
+  // The editor always reads the live row, so payments saved or deleted while it is open show up at once.
+  const editingDebt = editingDebtKey ? debtRows.find((debt) => debt.key === editingDebtKey) ?? null : null;
+  const editingPaidAmount = editingDebt?.paidAmount;
+  useEffect(() => {
+    if (editingPaidAmount !== undefined) setEditPaidAmount(String(editingPaidAmount));
+  }, [editingPaidAmount]);
   const totalOutstanding = useMemo(
     () => debtRows.reduce((total, debt) => total + Math.max(0, debt.amount - debt.paidAmount), 0),
     [debtRows]
@@ -5099,9 +5111,12 @@ export const DebtsView = ({
   };
 
   const openEditModal = (debt: AdminDebtRow) => {
-    setEditingDebt(debt);
+    setEditingDebtKey(debt.key);
     setEditCustomerName(debt.customerName);
     setEditAmount(String(debt.amount));
+    setEditPaidAmount(String(debt.paidAmount));
+    setEditError('');
+    setRecordedPaymentTotal(null);
     setEditDate(debt.date);
   };
 
@@ -5116,7 +5131,7 @@ export const DebtsView = ({
 
   const closeEditModal = () => {
     if (isEditing) return;
-    setEditingDebt(null);
+    setEditingDebtKey(null);
   };
 
   // Clears the whole remaining balance as a discount dated today, so no cash is counted for it.
@@ -5250,20 +5265,37 @@ export const DebtsView = ({
 
     const normalizedCustomerName = editCustomerName.trim();
     const normalizedAmount = Number(editAmount);
-    const normalizedPaidAmount = editingDebt.paidAmount;
-    if (
-      !normalizedCustomerName ||
-      !Number.isFinite(normalizedAmount) ||
-      normalizedAmount <= 0 ||
-      !Number.isFinite(normalizedPaidAmount) ||
-      normalizedPaidAmount < 0 ||
-      normalizedPaidAmount > normalizedAmount ||
-      !editDate
-    ) {
+    const normalizedPaidAmount = Number(editPaidAmount);
+    if (!normalizedCustomerName || !Number.isFinite(normalizedAmount) || normalizedAmount <= 0 || !editDate) {
       return;
     }
+    if (editPaidAmount.trim() === '' || !Number.isInteger(normalizedPaidAmount) || normalizedPaidAmount < 0) {
+      setEditError('累计已还请输入 0 或正整数');
+      return;
+    }
+    if (normalizedPaidAmount > normalizedAmount) {
+      setEditError('累计已还不能超过原欠款');
+      return;
+    }
+    const paidAmountChanged = normalizedPaidAmount !== editingDebt.paidAmount;
+    if (paidAmountChanged && recordedPaymentTotal === null) {
+      setEditError('回款明细还在加载，请稍后再保存');
+      return;
+    }
+    if (paidAmountChanged && recordedPaymentTotal !== null && normalizedPaidAmount < recordedPaymentTotal) {
+      setEditError(`累计已还不能少于已登记的回款合计 ${formatCurrency(recordedPaymentTotal)}，请先删除或修改回款记录`);
+      return;
+    }
+    setEditError('');
 
     setIsEditing(true);
+    if (
+      paidAmountChanged &&
+      !(await updateDebtPaidAmount(paymentTargetFor(editingDebt), editingDebt.paidAmount, normalizedPaidAmount))
+    ) {
+      setIsEditing(false);
+      return;
+    }
     const success = editingDebt.source === 'customer-order' && editingDebt.order
       ? await updateCustomerOrder(
           editingDebt.order.id,
@@ -5280,7 +5312,7 @@ export const DebtsView = ({
           editDate
         );
     setIsEditing(false);
-    if (success) setEditingDebt(null);
+    if (success) setEditingDebtKey(null);
   };
 
   return (
@@ -5494,10 +5526,13 @@ export const DebtsView = ({
                   <div>
                     <label className="mb-2 block text-sm font-bold text-stone-600">累计已还 (XOF)</label>
                     <input
-                      type="text"
-                      value={formatCurrency(editingDebt.paidAmount)}
-                      readOnly
-                      className="w-full rounded-xl border-stone-200 bg-stone-100 py-3 font-bold text-stone-500"
+                      type="number"
+                      required
+                      min="0"
+                      step="1"
+                      value={editPaidAmount}
+                      onChange={(event) => { setEditPaidAmount(event.target.value); setEditError(''); }}
+                      className="w-full rounded-xl border-stone-200 py-3 font-bold focus:border-brass focus:ring-brass/25"
                     />
                   </div>
                 </div>
@@ -5516,8 +5551,11 @@ export const DebtsView = ({
 
                 {editingDebt.source === 'customer-order' && (
                   <p className="rounded-xl bg-brass/10 px-4 py-3 text-xs font-semibold leading-5 text-brass">
-                    该记录来自客户订单。原欠款和日期随订单同步；累计已还只能通过逐笔收款登记，会实时同步回 order 账户。
+                    该记录来自客户订单。原欠款和日期随订单同步。累计已还里超出回款明细的部分，算作下单当天已付，会计入那天的现金对账。
                   </p>
+                )}
+                {editError && (
+                  <p role="alert" className="rounded-xl bg-danger/10 px-4 py-3 text-xs font-semibold leading-5 text-danger">{editError}</p>
                 )}
                 <DebtPaymentHistory
                   target={paymentTargetFor(editingDebt)}
@@ -5526,6 +5564,7 @@ export const DebtsView = ({
                   editable={user?.role === 'admin'}
                   onEdit={(payment) => { setEditingPayment(payment); setPaymentTarget(paymentTargetFor(editingDebt)); }}
                   onDelete={(payment) => deleteDebtPayment(paymentTargetFor(editingDebt), payment)}
+                  onRecordedTotalChange={setRecordedPaymentTotal}
                 />
 
                 <div className="flex gap-3 pt-1">

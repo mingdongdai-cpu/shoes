@@ -110,6 +110,7 @@ export function CargoContainersView({ containers, products, canEdit, saveCargoCo
   const [billOfLadingNumber, setBillOfLadingNumber] = useState('');
   const [arrivalDate, setArrivalDate] = useState('');
   const [stockConfirmCargo, setStockConfirmCargo] = useState<CargoContainer | null>(null);
+  const [portConfirmCargo, setPortConfirmCargo] = useState<CargoContainer | null>(null);
   const [saveBlocker, setSaveBlocker] = useState<{ title: string; description: string; names: string[] } | null>(null);
   const [status, setStatus] = useState<CargoContainerStatus | ''>('');
   const [remark, setRemark] = useState('');
@@ -232,6 +233,27 @@ export function CargoContainersView({ containers, products, canEdit, saveCargoCo
     const blocker = getSaveBlocker(cargo.items, true);
     if (blocker) setSaveBlocker(blocker);
     else setStockConfirmCargo(cargo);
+  };
+
+  // Marks an in-transit container as arrived at port; nothing is stocked in yet.
+  const markContainerAtPort = async (cargo: CargoContainer) => {
+    if (isSaving) return;
+    setIsSaving(true);
+    try {
+      await saveCargoContainer({
+        id: cargo.id,
+        containerNumber: cargo.containerNumber,
+        billOfLadingNumber: cargo.billOfLadingNumber,
+        arrivalDate: cargo.arrivalDate,
+        status: '到港',
+        remark: cargo.remark,
+        cargoBoxes: cargo.cargoBoxes,
+        items: cargo.items
+      });
+    } finally {
+      setIsSaving(false);
+      setPortConfirmCargo(null);
+    }
   };
 
   const stockArrivedContainer = async (cargo: CargoContainer) => {
@@ -441,6 +463,7 @@ export function CargoContainersView({ containers, products, canEdit, saveCargoCo
                     {canEdit && (
                       <div className="flex shrink-0 flex-col items-center justify-center gap-2 py-3 pr-4">
                         <button type="button" onClick={() => openEditForm(cargo)} className="button-icon text-[var(--forest)]" aria-label={`编辑货柜 ${cargo.containerNumber}`}><Pencil size={17} /></button>
+                        {cargo.status === '在途' && <button type="button" onClick={() => setPortConfirmCargo(cargo)} disabled={isSaving} className="button-secondary rounded-lg px-3 py-1.5 text-sm font-bold disabled:opacity-50" aria-label={`货柜 ${cargo.containerNumber} 到港`}>到港</button>}
                         {cargo.status === '到港' && <button type="button" onClick={() => requestStockArrivedContainer(cargo)} disabled={isSaving} className="button-primary rounded-lg px-3 py-1.5 text-sm font-bold disabled:opacity-50" aria-label={`货柜 ${cargo.containerNumber} 到库`}>到库</button>}
                       </div>
                     )}
@@ -517,6 +540,27 @@ export function CargoContainersView({ containers, products, canEdit, saveCargoCo
                   <button type="submit" disabled={isSaving} className="button-primary flex items-center justify-center gap-2 rounded-lg px-5 py-3 text-sm font-bold disabled:opacity-50"><Package size={17} />{isSaving ? '保存中…' : editingContainer ? '保存修改' : '保存货柜'}</button>
                 </div>
               </form>
+            </motion.section>
+          </div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {canEdit && portConfirmCargo && (
+          <div className="fixed inset-0 z-[60] flex items-center justify-center bg-stone-950/40 p-4">
+            <motion.section initial={{ opacity: 0, scale: 0.97 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.97 }} role="alertdialog" aria-modal="true" aria-labelledby="cargo-port-confirm-title" className="surface w-full max-w-sm rounded-xl border border-stone-200">
+              <div className="border-b border-stone-200 px-6 py-5">
+                <h2 id="cargo-port-confirm-title" className="text-xl font-bold text-stone-900">确认货柜到港？</h2>
+                <p className="mt-1 text-sm text-stone-500">确认后货柜从在途改为到港，不会入库；之后在到港货柜里点「到库」才会入库。</p>
+              </div>
+              <div className="px-6 py-4">
+                <p className="font-bold text-stone-900">{portConfirmCargo.containerNumber}</p>
+                <p className="mt-1 text-sm text-stone-500">提单号 {portConfirmCargo.billOfLadingNumber} · {portConfirmCargo.cargoBoxes.toLocaleString('zh-CN')} 箱</p>
+              </div>
+              <div className="flex justify-end gap-3 border-t border-stone-200 px-6 py-4">
+                <button type="button" onClick={() => setPortConfirmCargo(null)} disabled={isSaving} className="button-secondary rounded-lg px-5 py-3 text-sm font-bold">取消</button>
+                <button type="button" onClick={() => void markContainerAtPort(portConfirmCargo)} disabled={isSaving} className="button-primary rounded-lg px-5 py-3 text-sm font-bold disabled:opacity-50">{isSaving ? '保存中…' : '确认到港'}</button>
+              </div>
             </motion.section>
           </div>
         )}
